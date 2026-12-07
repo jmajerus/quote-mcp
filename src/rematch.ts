@@ -37,13 +37,14 @@ type ZoteroWork = ReturnType<typeof workMatcher>["zoteroWork"];
 
 /**
  * Moves each work whose Zotero item was merged away to the item Zotero kept, found by the dc:replaces the kept item
- * records (followed through later merges, to an item still there). A work whose item was deleted outright is left for
- * rematch's title rules. The caller holds the transaction.
+ * records (followed through later merges, to an item still there). A work with no quotes left (an import that re-read
+ * a moved note has taken them already) is folded in too, so its old id names the work kept. A work whose item was
+ * deleted outright is left for rematch's title rules. The caller holds the transaction.
  */
-function followMerges(db: DB, zoteroWork: () => ZoteroWork, o: { stamp: string; actor: string }): MergeMove[] {
+export function followMerges(db: DB, zoteroWork: () => ZoteroWork, o: { stamp: string; actor: string }): MergeMove[] {
   const gone = db.prepare(`SELECT w.id, w.title, w.zotero_library AS library, w.zotero_key AS key, (SELECT COUNT(*) FROM quotes WHERE work_id = w.id) AS quotes
     FROM works w JOIN zotero_items z ON z.library = w.zotero_library AND z.key = w.zotero_key AND z.deleted = 1
-    WHERE w.match = 'zotero' AND EXISTS (SELECT 1 FROM quotes WHERE work_id = w.id) ORDER BY w.id`).all() as { id: number; title: string; library: string; key: string; quotes: number }[];
+    WHERE w.match = 'zotero' ORDER BY w.id`).all() as { id: number; title: string; library: string; key: string; quotes: number }[];
   if (!gone.length) return [];
   // Which item replaced which, in each library a gone work is in: only items that record a merge are read.
   const replacedBy = new Map<string, string>();

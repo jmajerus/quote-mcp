@@ -131,6 +131,33 @@ describe("rematching works", () => {
     expect(followZoteroMerges(db, { primary: PRIMARY })).toEqual([]);
   });
 
+  it("follows a merge on import, before counting the works", () => {
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
+    load("Images of Organization");
+    const { id: old } = work();
+    addItem(db, "IMAGES03", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": ["http://zotero.org/users/1/items/IMAGES01"] } });
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"), 1);
+    const stats = runImport(db, { primary: PRIMARY, sources: [PRIMARY] });
+    expect(stats.merged).toMatchObject([{ work: old, from: "zotero IMAGES01", to: "zotero IMAGES03", quotes: 1 }]);
+    expect(stats.works).toEqual({ zotero: 1 });
+    expect(work()).toMatchObject({ zotero_key: "IMAGES03" });
+  });
+
+  it("folds in a work whose quotes already went to the item kept, so its old id names that work", () => {
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
+    load("Images of Organization");
+    const { id: old } = work();
+    addItem(db, "IMAGES03", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": ["http://zotero.org/users/1/items/IMAGES01"] } });
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"), 1);
+    // As a re-imported note would: the quote is on the kept item's work already, and the old work is empty.
+    const kept = db.prepare(`INSERT INTO works (title, authors, zotero_library, zotero_key, match, created_at, updated_at)
+      VALUES ('Images of organization', '[]', ?, 'IMAGES03', 'zotero', 'x', 'x') RETURNING id`).pluck().get(PRIMARY) as number;
+    db.prepare("UPDATE quotes SET work_id = ?").run(kept);
+    expect(followZoteroMerges(db, { primary: PRIMARY })).toMatchObject([{ work: old, into: kept, quotes: 0 }]);
+    expect(db.prepare("SELECT COUNT(*) FROM works WHERE id = ?").pluck().get(old)).toBe(0);
+    expect(searchQuotes(db, { work: `quote:${old}` }).total).toBe(1);
+  });
+
   it("follows merges in turn to the item still there, and leaves a plain deletion to the title rules", () => {
     addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
     load("Images of Organization");

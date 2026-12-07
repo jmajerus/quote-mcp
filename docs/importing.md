@@ -92,7 +92,7 @@ A match stands while its Zotero item does: editing the item's title, or filing a
 
 When duplicates are merged in Zotero, the item kept records the ones it replaced (`dc:replaces`). Each import, and `rematch`,
 moves a work whose item was merged away to the item kept, whichever of the duplicates that was, following later merges to an
-item that's still there. Each quote keeps its id and gains a `work_matched` history entry ("Zotero merged X into Y"), and the
+item that's still there. A work a re-imported note has already emptied is folded in too, so its old id names the work kept. Each quote keeps its id and gains a `work_matched` history entry ("Zotero merged X into Y"), and the
 import prints a line for each work it moves. When the item was deleted rather than merged, `rematch` matches the work afresh. A merge also moves the item's notes, so the next import
 can take a quote to the surviving work by itself: it records the move, and a work left empty resolves to where its quotes went. A move keeps each quote's id and history, and the
 work's old id still resolves.
