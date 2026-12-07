@@ -3,7 +3,8 @@ import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { type Suspect, addKnownWords, dictionaryForm, loadDictionary, suspectTokens } from "./ocr.js";
 import { withoutEmphasis } from "./public.js";
-import { type ProposalFields as Fields, conceptLabels, getQuote, locatorText, proposal } from "./queries.js";
+import { type ProposalFields as Fields, conceptLabels, currentAnchor, getQuote, locatorText, proposal } from "./queries.js";
+import { isPaperAnchor } from "./papers.js";
 import { quoteKey } from "./text.js";
 import { refreshSentences } from "./selection.js";
 
@@ -454,9 +455,9 @@ export function reviewProposal(db: DB, id: number, decision: "accept" | "reject"
  * corpus quote drops its anchor there first. A capture quote never had one, so corpus-mcp is not called: this
  * quote's id must not remove an anchor that belongs to some other quote. A quote with any other origin (a Zotero
  * note, the old site) is refused: the next import would bring it back from its source.
- * The quote as it was goes into history, which a deleted quote keeps.
+ * The quote as it was goes into history, which a deleted quote keeps. A paper's anchor is dropped at papers-mcp, a book's at corpus-mcp.
  */
-export async function deleteQuote(db: DB, corpus: CorpusClient | null, id: number, reason: string, actor: string) {
+export async function deleteQuote(db: DB, corpusMcp: CorpusClient | null, id: number, reason: string, actor: string, papers: CorpusClient | null = null) {
   const why = reason?.trim();
   if (!why) throw new ToolError("Say why: give a reason.");
   const imported = (quoteId: number) =>
@@ -465,7 +466,13 @@ export async function deleteQuote(db: DB, corpus: CorpusClient | null, id: numbe
     new ToolError(`Quote ${id} came from ${from.join(", ")}, which the import reads again; delete it there (or change its tags and comment here) instead.`);
   const q = getQuote(db, id);
   if (imported(id).length) throw refuse(imported(id));
-  const anchored = Boolean(db.prepare("SELECT 1 FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')").get(id));
+  // Only a quote with an anchor has one to drop, at the service its anchor names. One checked against a Calibre book
+  // whose origin kept no copy of the anchor is corpus-mcp's; a transcribed quote asks neither service.
+  const anchor = currentAnchor(db, id);
+  const anchored = anchor !== null || db.prepare(`SELECT 1 FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
+    AND json_extract(raw, '$.book') IS NOT NULL`).get(id) !== undefined;
+  const paper = isPaperAnchor(anchor);
+  const corpus = paper ? papers : corpusMcp;
   if (corpus && anchored) await corpus.dropAnchor(id);
   // Checked again once corpus-mcp has answered: an import or an edit may have reached the quote meanwhile. Then it
   // stays, flagged anchor_missing when an anchor was dropped, so the next import posts that anchor again.
@@ -488,5 +495,5 @@ export async function deleteQuote(db: DB, corpus: CorpusClient | null, id: numbe
     }
     throw kept === "changed" ? new ToolError(`Quote ${id} changed while it was being deleted, so it was kept; look at it again before deleting it.`) : refuse(kept);
   }
-  return { deleted: id, anchor_dropped: Boolean(corpus && anchored), ...(corpus ? {} : { warning: "corpus-mcp is off here (CORPUS_BASE), so any anchor it keeps for this quote wasn't dropped." }) };
+  return { deleted: id, anchor_dropped: Boolean(corpus && anchored), ...(corpus || !anchored ? {} : { warning: `${paper ? "papers-mcp is off here (PAPERS_BASE)" : "corpus-mcp is off here (CORPUS_BASE)"}, so any anchor it keeps for this quote wasn't dropped.` }) };
 }

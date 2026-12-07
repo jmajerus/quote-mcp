@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { BUSINESS_AND_LITERATURE, addAuthors, authorFills, mirrorItems } from "./authors.js";
 import { canonicalizeCitekeys, loadBiblioCatalogue } from "./bibkeys.js";
 import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
+import { papersClient, papersConfig, refreshPaperItems } from "./papers.js";
 import { SCHEMA_VERSION, openDb, openExisting } from "./db.js";
 import { reviewProposal } from "./edits.js";
 import { ToolError } from "./common.js";
@@ -152,15 +153,35 @@ async function importCommand() {
       say(`Calibre books not refreshed: ${(error as Error).message}\n`);
     }
   }
+  const papers = papersConfig();
+  if (papers) {
+    const client = papersClient(papers);
+    // The items feed apart from the anchors, as corpus-mcp's books feed is: one failing doesn't hold up the other.
+    try {
+      const p = await refreshPaperItems(db, client);
+      if (!p.unchanged) console.log(`Papers with a PDF in papers-mcp: ${p.items}.`);
+    } catch (error) {
+      say(`papers-mcp's items not refreshed: ${(error as Error).message}\n`);
+    }
+    try {
+      const a = await retryAnchors(db, client);
+      if (a.tried) console.log(`Anchors posted again to papers-mcp: ${a.stored} of ${a.tried}.`);
+      const f = await followAnchors(db, client);
+      if (f.read) console.log(`Anchor changes from papers-mcp: ${f.read} (changes ${f.from}–${f.to}); ${f.lost} no longer found, ${f.found} found again, ${f.updated} anchors updated, ${f.relabelled} pages relabelled.`);
+    } catch (error) {
+      say(`papers-mcp's anchors not followed: ${(error as Error).message}\n`);
+    }
+  }
   const publish = snapshotOptions();
   if (publish) console.log(snapshotLine(buildSnapshot(db, publish, snapshotFile())));
 }
 
-/** add_quote's writes: a writable connection to the store, corpus-mcp to check quotes against, and the primary library. */
+/** add_quote's writes: a writable connection to the store, corpus-mcp and papers-mcp to check quotes against, and the primary library. */
 function capture() {
   const corpus = corpusConfig();
+  const papers = papersConfig();
   const writer = storeWriter(process.env.QUOTE_DB ?? "data/quotes.db");
-  return { writer, corpus: corpus ? corpusClient(corpus) : null, primary: process.env.QUOTE_ZOTERO_LIBRARY || null, refreshZotero: zoteroRefresher(writer) };
+  return { writer, corpus: corpus ? corpusClient(corpus) : null, papers: papers ? papersClient(papers) : null, primary: process.env.QUOTE_ZOTERO_LIBRARY || null, refreshZotero: zoteroRefresher(writer) };
 }
 
 function exportCommand() {

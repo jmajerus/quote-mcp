@@ -264,10 +264,10 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         else handleHoldingsCounts(db, req, res, process.env.QUOTE_ZOTERO_LIBRARY || undefined);
         return;
       }
-      if (url.pathname === "/api/corpus/quotes") {
-        // For corpus-mcp's reader on the LAN, not for a browser behind Access.
+      if (url.pathname === "/api/corpus/quotes" || url.pathname === "/api/papers/quotes") {
+        // For corpus-mcp's and papers-mcp's readers on the LAN, not for a browser behind Access.
         if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
-        else await handleCorpusQuotes(db, options.capture, req, res, url);
+        else await handleCorpusQuotes(db, options.capture, req, res, url, url.pathname === "/api/papers/quotes" ? "papers" : "corpus");
         return;
       }
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
