@@ -43,27 +43,42 @@ interface RawItem {
 
 const TIMEOUT_MS = 3000;
 const CACHE_MS = 60_000;
-let cache: { base: string; at: number; raw: RawItem[]; worklist: string | null; error?: string } | null = null;
+interface Read { base: string; at: number; raw: RawItem[]; worklist: string | null; error?: string }
+let cache: Read | null = null;
+/** The read under way, which requests arriving meanwhile share rather than asking again. */
+let reading: { base: string; done: Promise<Read> } | null = null;
 
 /** Clears the cached answer (tests). */
-export function forgetWaiting(): void { cache = null; }
+export function forgetWaiting(): void { cache = null; reading = null; }
+
+async function readWorklist(base: string, fetchImpl: typeof fetch): Promise<Read> {
+  try {
+    const res = await fetchImpl(`${base}/api/worklist?owner=quote-mcp`, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: "application/json" } });
+    if (!res.ok) throw new Error(`it answered ${res.status}`);
+    const body = await res.json() as { items?: unknown; worklist?: unknown };
+    if (!Array.isArray(body.items)) throw new Error("its worklist had no items");
+    return { base, at: Date.now(), raw: body.items as RawItem[], worklist: typeof body.worklist === "string" ? body.worklist : null };
+  } catch (error) {
+    const why = (error as Error).name === "TimeoutError" ? "no answer in 3 seconds" : (error as Error).message;
+    return { base, at: Date.now(), raw: [], worklist: null, error: `holdings-mcp couldn't be read (${why}), so what's waiting for quote-mcp isn't shown.` };
+  }
+}
 
 /** The items waiting for quote-mcp, read from holdings-mcp at most once a minute; an error, not a throw, when it can't be read. */
 export async function waitingForQuotes(db: DB, base: string, fetchImpl: typeof fetch = fetch): Promise<Waiting> {
-  if (!cache || cache.base !== base || Date.now() - cache.at >= CACHE_MS) {
-    try {
-      const res = await fetchImpl(`${base}/api/worklist?owner=quote-mcp`, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: "application/json" } });
-      if (!res.ok) throw new Error(`it answered ${res.status}`);
-      const body = await res.json() as { items?: unknown; worklist?: unknown };
-      if (!Array.isArray(body.items)) throw new Error("its worklist had no items");
-      cache = { base, at: Date.now(), raw: body.items as RawItem[], worklist: typeof body.worklist === "string" ? body.worklist : null };
-    } catch (error) {
-      const why = (error as Error).name === "TimeoutError" ? "no answer in 3 seconds" : (error as Error).message;
-      cache = { base, at: Date.now(), raw: [], worklist: null, error: `holdings-mcp couldn't be read (${why}), so what's waiting for quote-mcp isn't shown.` };
+  let read = cache;
+  if (!read || read.base !== base || Date.now() - read.at >= CACHE_MS) {
+    if (!reading || reading.base !== base) {
+      const done = readWorklist(base, fetchImpl);
+      const mine = { base, done };
+      reading = mine;
+      // Only the read still under way fills the cache, so a slow one started earlier can't overwrite a newer answer.
+      void done.then((r) => { if (reading === mine) { cache = r; reading = null; } });
     }
+    read = await reading.done;
   }
-  const worklist = cache.worklist ?? `${base}/worklist?owner=quote-mcp`;
-  return { items: cache.raw.map((r) => toItem(db, r)), worklist, ...(cache.error ? { error: cache.error } : {}) };
+  const worklist = read.worklist ?? `${base}/worklist?owner=quote-mcp`;
+  return { items: read.raw.map((r) => toItem(db, r)), worklist, ...(read.error ? { error: read.error } : {}) };
 }
 
 const ZOTERO_ITEM = /\b((?:users|groups)\/\d+)\/([A-Z0-9]{8})\b/;
@@ -84,11 +99,16 @@ function toItem(db: DB, r: RawItem): WaitingItem {
  */
 function workFor(db: DB, r: RawItem): { id: number; title: string } | null {
   const named = r.target?.id !== undefined && (!r.target.service || r.target.service === "quote-mcp") ? String(r.target.id) : /^quote:(\d+)$/.exec(r.ref ?? "")?.[1];
-  if (!named || !/^\d{1,9}$/.test(named)) return null;
+  return named ? currentWork(db, named) : null;
+}
+
+/** The work a work id names now: that work, or the one it was absorbed into by rematch (its old id is an origin there). */
+export function currentWork(db: DB, id: string): { id: number; title: string } | null {
+  if (!/^\d{1,9}$/.test(id)) return null;
   const byId = db.prepare("SELECT id, title FROM works WHERE id = ?");
-  const work = byId.get(Number(named)) as { id: number; title: string } | undefined;
+  const work = byId.get(Number(id)) as { id: number; title: string } | undefined;
   if (work) return work;
-  const into = db.prepare("SELECT work_id FROM work_origins WHERE kind = 'work' AND ref = ?").pluck().get(named) as number | undefined;
+  const into = db.prepare("SELECT work_id FROM work_origins WHERE kind = 'work' AND ref = ?").pluck().get(id) as number | undefined;
   return into === undefined ? null : (byId.get(into) as { id: number; title: string } | undefined) ?? null;
 }
 

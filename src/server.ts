@@ -22,7 +22,7 @@ import { isSitePath, renderSite } from "./site.js";
 import { VERSION, createServer } from "./mcp.js";
 import { ToolError, overview } from "./queries.js";
 import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transcribeAudio } from "./dictate.js";
-import { waitingForQuotes } from "./holdings-worklist.js";
+import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
 import { adminRedirect, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion } from "./web.js";
 
 /**
@@ -245,7 +245,7 @@ async function adminPost(req: http.IncomingMessage, res: http.ServerResponse, pa
 /** holdings-mcp's address for a browser: this request's host with quote-mcp's name changed to holdings-mcp's, else the LAN base. */
 function holdingsFor(req: http.IncomingMessage, lan: string): string {
   const host = String(req.headers.host ?? "");
-  if (!/^quote-mcp[.:]/.test(host)) return lan;
+  if (!/^quote-mcp(?:[.:]|$)/.test(host)) return lan;
   const scheme = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim() || "http";
   return `${scheme}://${host.replace(/^quote-mcp/, "holdings-mcp")}`;
 }
@@ -319,7 +319,7 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         if (url.pathname === "/admin/waiting") {
           // The same items as JSON; ?work=<id> keeps that work's.
           const waiting = options.holdings ? await waitingForQuotes(db, options.holdings.baseUrl) : { items: [], off: true };
-          const work = Number(url.searchParams.get("work"));
+          const work = currentWork(db, url.searchParams.get("work") ?? "")?.id ?? -1;
           const body = url.searchParams.has("work") ? { ...waiting, items: waiting.items.filter((i) => i.work?.id === work) } : waiting;
           res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(body));
           return;

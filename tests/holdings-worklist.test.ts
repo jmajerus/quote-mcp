@@ -59,6 +59,25 @@ describe("holdings-mcp's worklist for quote-mcp", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("shares one read among requests that arrive while it's under way", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      await gate;
+      return new Response(JSON.stringify({ items: [TRASHED] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const both = Promise.all([waitingForQuotes(db, "http://holdings", fetchImpl), waitingForQuotes(db, "http://holdings", fetchImpl)]);
+    release();
+    const [a, b] = await both;
+    expect(calls).toBe(1);
+    expect(a.items).toHaveLength(1);
+    expect(b.items).toHaveLength(1);
+    await waitingForQuotes(db, "http://holdings", fetchImpl);
+    expect(calls).toBe(1);
+  });
+
   it("says so when holdings-mcp can't be read", async () => {
     const w = await waitingForQuotes(db, "http://holdings", answering({ error: "down" }, 503).fetchImpl);
     expect(w.items).toEqual([]);
@@ -83,7 +102,8 @@ describe("the admin pages", () => {
   }
 
   it("list what's waiting on the home, and a work's own items on its quotes", async () => {
-    const holdings = await listen((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ items: [TRASHED] })));
+    let holdingsAnswer: unknown = { items: [TRASHED] };
+    const holdings = await listen((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(holdingsAnswer)));
     const server = await serveHttp(db, { host: "127.0.0.1", port: 0, holdings: { baseUrl: holdings.base } });
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
@@ -98,9 +118,19 @@ describe("the admin pages", () => {
       expect(await (await fetch(`${base}/admin/quotes?work=600`)).text()).not.toContain("Waiting on this work");
       const json = await (await fetch(`${base}/admin/waiting?work=545`)).json() as { items: { ref: string }[] };
       expect(json.items.map((i) => i.ref)).toEqual(["quote:545"]);
+      // An absorbed work's old id finds the work it's part of now; an unknown id, nothing.
+      forgetWaiting();
+      const later = { ...TRASHED, ref: "quote:31", target: undefined };
+      holdingsAnswer = { items: [TRASHED, later] };
+      const old = await (await fetch(`${base}/admin/waiting?work=31`)).json() as { items: { ref: string }[] };
+      expect(old.items.map((i) => i.ref)).toEqual(["quote:31"]);
+      expect((await (await fetch(`${base}/admin/waiting?work=999`)).json() as { items: unknown[] }).items).toEqual([]);
       const away = await fetch(`${base}/admin/holdings-worklist`, { redirect: "manual" });
       expect(away.status).toBe(302);
       expect(away.headers.get("location")).toBe(`${holdings.base}/worklist?owner=quote-mcp`);
+      // Reached by its name alone, holdings-mcp is reached by its own.
+      const named = await new Promise<http.IncomingMessage>((resolve) => http.get(`${base}/admin/holdings-worklist`, { headers: { host: "quote-mcp" } }, resolve));
+      expect(named.headers.location).toBe("http://holdings-mcp/worklist?owner=quote-mcp");
     } finally {
       server.close();
       holdings.server.close();
