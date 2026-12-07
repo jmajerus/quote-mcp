@@ -88,8 +88,12 @@ against "and", a trailing article ("One Who Is Not Busy, The"), any subtitle, an
 then by the full title, then by year. One left is the match. Several is `ambiguous` (cite_quote lists each edition), and none
 is `unmatched`, cited from its own details.
 
-A match stands while its Zotero item does: editing the item's title, or filing another edition, doesn't move its quotes. When
-the item goes (merged into another, or deleted), the work is matched afresh. A merge also moves the item's notes, so the next import
+A match stands while its Zotero item does: editing the item's title, or filing another edition, doesn't move its quotes.
+
+When duplicates are merged in Zotero, the item kept records the ones it replaced (`dc:replaces`). Each import, and `rematch`,
+moves a work whose item was merged away to the item kept, whichever of the duplicates that was, following later merges to an
+item that's still there. A work a re-imported note has already emptied is folded in too, so its old id names the work kept. Each quote keeps its id and gains a `work_matched` history entry ("Zotero merged X into Y"), and the
+import prints a line for each work it moves. When the item was deleted rather than merged, `rematch` matches the work afresh. A merge also moves the item's notes, so the next import
 can take a quote to the surviving work by itself: it records the move, and a work left empty resolves to where its quotes went. A move keeps each quote's id and history, and the
 work's old id still resolves.
 
@@ -98,8 +102,8 @@ To match works again, after filing or merging items in Zotero:
     quote-mcp rematch --dry-run     # lists what would move, and saves nothing
     quote-mcp rematch
 
-It brings each library's mirror up to date, except in a dry run, then checks each work that isn't matched and each
-whose item has gone. A move adds a `work_matched` history entry per quote. It also lists each match whose item shares no author
+It brings each library's mirror up to date, except in a dry run, follows merges as above, then checks each work that isn't
+matched and each whose item has gone. A move adds a `work_matched` history entry per quote. It also lists each match whose item shares no author
 with the work, or has none, since it may be another book. A work made by `add_quote` is matched this way too.
 
 ### A Calibre book filed later

@@ -9,6 +9,7 @@ import { fullTitle, normalizedTitle, quoteKey, shareAuthor, slugify, yearOf } fr
 import type { ApiItem } from "./zotero.js";
 import { stamp as provenanceStamp } from "./provenance.js";
 import { refreshSentences } from "./selection.js";
+import { type MergeMove, followMerges } from "./rematch.js";
 
 /**
  * The import: the old site's concepts, works, and quotes, then the quote notes in the Zotero mirror,
@@ -44,6 +45,8 @@ export interface ImportStats {
   works: Record<string, number>;
   /** Works left with no quotes because their quotes followed a note to another work, whose old ids now name that work. */
   absorbed: { from: number; into: number; title: string }[];
+  /** Works whose Zotero item was merged into another, moved to the item kept (rematch.ts, followMerges). */
+  merged: MergeMove[];
   unresolvedTags: [string, number][];
   ocrSuspects: number;
 }
@@ -124,7 +127,7 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
   const stamp = now();
   const stats: ImportStats = {
     quotes: { added: 0, updated: 0, merged: 0, unchanged: 0, keptEdited: 0 },
-    skipped: {}, works: {}, absorbed: [], unresolvedTags: [], ocrSuspects: 0,
+    skipped: {}, works: {}, absorbed: [], merged: [], unresolvedTags: [], ocrSuspects: 0,
   };
   const skip = (why: string) => (stats.skipped[why] = (stats.skipped[why] ?? 0) + 1);
 
@@ -353,6 +356,11 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
       setOcr.run(JSON.stringify(found), JSON.stringify(flags), grade, q.id);
       if (found.length) stats.ocrSuspects++;
     }
+
+    // --- Zotero merges -----------------------------------------------------------------------------
+    // A work whose item was merged away goes to the item kept, with its quotes, or as an alias when a re-imported note
+    // has already taken them there. Before the counts below, so they're of the store as it's left.
+    stats.merged = followMerges(db, () => zoteroWork, { stamp, actor });
 
     // --- Works left empty -------------------------------------------------------------------------
     // An old id keeps naming the work its quotes went to (holdings-mcp's quote:<id>), as it does for a rematch. A work

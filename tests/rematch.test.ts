@@ -3,7 +3,7 @@ import { type DB, openDb } from "../src/db.js";
 import { type DrupalSite, importWithSite } from "./seed.js";
 import { holdingsCounts } from "../src/holdings.js";
 import { runImport } from "../src/import.js";
-import { rematchWorks } from "../src/rematch.js";
+import { followZoteroMerges, rematchWorks } from "../src/rematch.js";
 import { searchQuotes } from "../src/queries.js";
 
 const PRIMARY = "users/1";
@@ -112,6 +112,64 @@ describe("rematching works", () => {
     addItem(db, "IMAGES02", book("Images of organization", "1986", "Morgan"), 1);
     expect(rematch().changes).toMatchObject([{ from: "zotero IMAGES02", to: "unmatched" }]);
     expect(work()).toMatchObject({ match: "unmatched", zotero_library: null, zotero_key: null, title: "Images of organization" });
+  });
+
+  it("follows a Zotero merge to the item kept, even when titles would leave it ambiguous", () => {
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
+    load("Images of Organization");
+    const { id: old } = work();
+    const quote = db.prepare("SELECT id FROM quotes").pluck().get() as number;
+    // Three copies of one edition: by title alone, nothing settles which. The merge kept IMAGES03.
+    addItem(db, "IMAGES02", book("Images of organization", "1986", "Morgan"));
+    addItem(db, "IMAGES03", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": ["http://zotero.org/users/1/items/IMAGES01", "http://zotero.org/users/2/items/IMAGES02"] } });
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"), 1);
+    const moves = followZoteroMerges(db, { primary: PRIMARY });
+    expect(moves).toMatchObject([{ work: old, from: "zotero IMAGES01", to: "zotero IMAGES03", quotes: 1 }]);
+    expect(work()).toMatchObject({ match: "zotero", zotero_key: "IMAGES03" });
+    expect(db.prepare("SELECT reason FROM history WHERE quote_id = ? ORDER BY id DESC LIMIT 1").pluck().get(quote)).toBe("Zotero merged IMAGES01 into IMAGES03");
+    expect(searchQuotes(db, { work: `quote:${old}` }).quotes.map((q) => q.id)).toContain(quote);
+    expect(followZoteroMerges(db, { primary: PRIMARY })).toEqual([]);
+  });
+
+  it("follows a merge on import, before counting the works", () => {
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
+    load("Images of Organization");
+    const { id: old } = work();
+    addItem(db, "IMAGES03", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": ["http://zotero.org/users/1/items/IMAGES01"] } });
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"), 1);
+    const stats = runImport(db, { primary: PRIMARY, sources: [PRIMARY] });
+    expect(stats.merged).toMatchObject([{ work: old, from: "zotero IMAGES01", to: "zotero IMAGES03", quotes: 1 }]);
+    expect(stats.works).toEqual({ zotero: 1 });
+    expect(work()).toMatchObject({ zotero_key: "IMAGES03" });
+  });
+
+  it("folds in a work whose quotes already went to the item kept, so its old id names that work", () => {
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
+    load("Images of Organization");
+    const { id: old } = work();
+    addItem(db, "IMAGES03", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": ["http://zotero.org/users/1/items/IMAGES01"] } });
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"), 1);
+    // As a re-imported note would: the quote is on the kept item's work already, and the old work is empty.
+    const kept = db.prepare(`INSERT INTO works (title, authors, zotero_library, zotero_key, match, created_at, updated_at)
+      VALUES ('Images of organization', '[]', ?, 'IMAGES03', 'zotero', 'x', 'x') RETURNING id`).pluck().get(PRIMARY) as number;
+    db.prepare("UPDATE quotes SET work_id = ?").run(kept);
+    expect(followZoteroMerges(db, { primary: PRIMARY })).toMatchObject([{ work: old, into: kept, quotes: 0 }]);
+    expect(db.prepare("SELECT COUNT(*) FROM works WHERE id = ?").pluck().get(old)).toBe(0);
+    expect(searchQuotes(db, { work: `quote:${old}` }).total).toBe(1);
+  });
+
+  it("follows merges in turn to the item still there, and leaves a plain deletion to the title rules", () => {
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"));
+    load("Images of Organization");
+    // IMAGES01 went into IMAGES02, which went into IMAGES03 later; a replaces given as one string is read too.
+    addItem(db, "IMAGES02", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": "http://zotero.org/users/1/items/IMAGES01" } }, 1);
+    addItem(db, "IMAGES03", { ...book("Images of organization", "1986", "Morgan"), relations: { "dc:replaces": ["http://zotero.org/users/1/items/IMAGES02"] } });
+    addItem(db, "IMAGES01", book("Images of organization", "1986", "Morgan"), 1);
+    expect(rematch().changes).toMatchObject([{ from: "zotero IMAGES01", to: "zotero IMAGES03" }]);
+    // Deleted, not merged: nothing names it, so the merge step leaves it and rematch's title rules decide.
+    addItem(db, "IMAGES03", book("Images of organization", "1986", "Morgan"), 1);
+    expect(followZoteroMerges(db, { primary: PRIMARY })).toEqual([]);
+    expect(rematch().changes).toMatchObject([{ from: "zotero IMAGES03", to: "unmatched" }]);
   });
 
   it("matches a work again when its item goes from a secondary library", () => {

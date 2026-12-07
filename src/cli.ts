@@ -135,7 +135,9 @@ async function importCommand() {
     `Tags not in a concept scheme: ${s.unresolvedTags.length}${s.unresolvedTags.length ? ` (${s.unresolvedTags.slice(0, 25).map(([t, n]) => `${t} ${n}`).join(", ")}${s.unresolvedTags.length > 25 ? ", …" : ""})` : ""}.`,
   ].join("\n"));
   for (const a of s.absorbed) console.log(`Work ${a.from} (${a.title}) now resolves to work ${a.into}, where its quotes went.`);
-  const corpus = corpusConfig();
+  for (const m of s.merged) {
+    console.log(`Work ${m.work} (${m.title}): Zotero merged ${m.from.slice(7)} into ${m.to.slice(7)}, so ${m.quotes ? `its ${m.quotes} quote${m.quotes === 1 ? "" : "s"} moved to work ${m.into}` : `it now names work ${m.into}, where its quotes went`}, and quote:${m.work} still resolves.`);
+  }  const corpus = corpusConfig();
   if (corpus) {
     try {
       const client = corpusClient(corpus);
