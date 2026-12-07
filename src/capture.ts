@@ -369,6 +369,12 @@ export interface AddQuoteOptions {
    */
   papersReader?: boolean;
   /**
+   * Set by corpus-mcp's and papers-mcp's readers (src/corpus-api.ts): a person selected the words in a book or paper, so
+   * the quote is stamped as a person's (channel reader, generative false), by the person the reader names, as the
+   * capture page's are, rather than as an agent's add_quote.
+   */
+  reader?: boolean;
+  /**
    * Where the quote came from: an agent (the default), corpus-mcp's own quotes taken over by importCorpusQuotes,
    * or the capture page, where a person speaks a paper book's quote. A capture is saved transcribed and isn't
    * checked against a Calibre text: speech is a draft the person corrects, and a near miss would otherwise save nothing.
@@ -537,7 +543,7 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   // A paper's quote saved transcribed (papers-mcp off, or without the item or its text) still names the item, so the reader finds it.
   if (paper && plan.status === "transcribed" && !plan.item) plan.item = paperRef(db, paper.library, paper.key);
 
-  const saving = save(db, args, plan, requestId, o.actor ?? origin, origin, o.source, o.caller);
+  const saving = save(db, args, plan, requestId, o.actor ?? origin, origin, o.source, o.caller, o.reader);
   if (typeof saving !== "number" && !("takenOver" in saving)) return saving;
   const takenOver = typeof saving !== "number";
   const id = typeof saving === "number" ? saving : (saving.takenOver as number);
@@ -663,10 +669,11 @@ function checkPages(pages: Pages, v: Extract<Verified, { match: true }>, files: 
  * of corpus-mcp's quotes whose words the work already has is taken over instead: the quote gains the corpus
  * origin and its tags, keeps its own text, and is flagged anchor_missing until the new anchor is posted.
  */
-function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: string, origin: string, source?: Record<string, unknown>, caller?: AddQuoteOptions["caller"]): number | Record<string, unknown> {
+function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: string, origin: string, source?: Record<string, unknown>, caller?: AddQuoteOptions["caller"], reader = false): number | Record<string, unknown> {
   const stamp = now();
   // An agent's add_quote is generative whether or not its client could be named; the capture page is a person's.
   const provenance = JSON.stringify(origin === "capture" ? provenanceStamp("capture", false, stamp, caller?.by ?? actor)
+    : reader ? provenanceStamp("reader", false, stamp, caller?.by ?? "lan")
     : origin === "corpus" ? provenanceStamp("corpus-mcp", corpusGenerative(source), stamp, (source?.created_by as string | null) ?? null)
     : provenanceStamp("mcp", true, stamp, caller?.by ?? null, caller?.client));
   const flags = [...(plan.locator ? [] : ["no_locator"]), ...(plan.anchor ? [ANCHOR_MISSING] : [])];

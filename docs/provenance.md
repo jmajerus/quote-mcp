@@ -34,7 +34,7 @@ number itself doesn't change, so citations, draft markers, corpus-mcp's anchors,
 | Field | What it holds |
 |---|---|
 | `generative` | `true`: a generative agent saved it. `false`: a person did. `null`: nothing says which. |
-| `channel` | How it arrived: `mcp`, `capture`, `corpus-mcp`, `zotero`, `drupal`, or `unknown` (see below). |
+| `channel` | How it arrived: `mcp`, `capture`, `reader`, `corpus-mcp`, `zotero`, `drupal`, or `unknown` (see below). |
 | `at` | When it was saved, by the server's clock. |
 | `by` | The signed-in person behind the request (from Cloudflare Access), `lan` for a request on the LAN, or the importer's name. |
 | `client` | For `mcp` only: the client name, version, and user agent the call presented. These are observed, not verified, and through the Authoring Portal they may be the portal's own. Left out when the call presented none. |
@@ -47,6 +47,7 @@ number itself doesn't change, so citations, draft markers, corpus-mcp's anchors,
 |---|---|---|
 | `mcp`: `add_quote` | `true` | A person doesn't hand-call an MCP tool. This holds whether or not the client could be named, as in Concept Clusters. |
 | `capture`: the admin capture page | `false` | A person typed or spoke it. Speech or OCR transcription is a tool the person corrects, not a contributor. |
+| `reader`: a selection saved from corpus-mcp's or papers-mcp's reader | `false` | A person selected the words in the book or paper. `by` is the person the reader names (their Cloudflare Access email), or `lan` when it names none. |
 | `corpus-mcp`: one of corpus-mcp's own quotes, taken over | from corpus-mcp | corpus-mcp recorded whether each quote was saved by an agent or on its admin page. `null` if it recorded neither. |
 | `zotero`: a Zotero note | `null` | A Zotero note doesn't say who wrote it, and an agent can write one through Zotero's API. |
 | `drupal`: the old site | `false` | The old site predates agents. |

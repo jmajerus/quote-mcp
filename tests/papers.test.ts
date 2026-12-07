@@ -214,8 +214,12 @@ describe("papers-mcp's reader route", () => {
       expect(fake.verified).toHaveLength(1);
       expect(asked).toEqual([]);
       expect(db.prepare("SELECT actor FROM history WHERE quote_id = ? AND kind = 'added'").pluck().get(answer.quote.id)).toBe("papers-mcp:jo@example.org");
+      // A selection in the reader is a person's, not an agent's.
+      expect(getQuote(db, answer.quote.id)).toMatchObject({ generative: false, label: `#${answer.quote.id}`, provenance: { channel: "reader", generative: false, by: "jo@example.org" } });
+      const lan = (await (await s.post({ work: `zotero:${PRIMARY}/${KEY}`, text: "and it lasted", by: "LAN" })).json()) as { quote: { id: number } };
+      expect(getQuote(db, lan.quote.id)).toMatchObject({ provenance: { channel: "reader", by: "lan" } });
       const listed = (await (await fetch(`${s.base}?item=zotero:${PRIMARY}/${KEY}`)).json()) as { quotes: { id: number }[] };
-      expect(listed.quotes.map((q) => q.id)).toEqual([answer.quote.id]);
+      expect(listed.quotes.map((q) => q.id)).toEqual([answer.quote.id, lan.quote.id]);
       // The reader saves only a Zotero item's words.
       expect((await s.post({ work: "main:42", text: "Anything" })).status).toBe(400);
     } finally {

@@ -145,7 +145,9 @@ export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, r
     if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "bad-request", message: "Send application/json." });
     const { by, ...args } = quoteArgs(await readJson(req));
     const answer = await addQuote(capture.writer(), args, { corpus: capture.corpus, papers: capture.papers, primary: capture.primary, refreshZotero: capture.refreshZotero,
-      actor: `${reader}-mcp${by ? `:${by}` : ""}`, ...(reader === "papers" ? { papersReader: true } : {}) });
+      actor: `${reader}-mcp${by ? `:${by}` : ""}`, ...(reader === "papers" ? { papersReader: true } : {}),
+      // A selection in a reader is a person's: stamped as one, by the person the reader names ("LAN" when it has none).
+      reader: true, caller: { by: by && by.toLowerCase() !== "lan" ? by : "lan" } });
     return send(res, answer.saved ? 201 : 200, answer);
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;

@@ -10,8 +10,9 @@ import type { DB } from "./db.js";
  * on the capture page was saved by a person. Where nothing says which (a Zotero note, which an agent could also
  * have written through Zotero's API), it's null rather than a guess.
  *
- *   channel    how it arrived: mcp (add_quote), capture (the admin capture page), corpus-mcp (one of corpus-mcp's
- *              own quotes, taken over), zotero (a Zotero note), drupal (the old site), or unknown
+ *   channel    how it arrived: mcp (add_quote), capture (the admin capture page), reader (a selection saved from
+ *              corpus-mcp's or papers-mcp's reader), corpus-mcp (one of corpus-mcp's own quotes, taken over),
+ *              zotero (a Zotero note), drupal (the old site), or unknown
  *   by         the signed-in person behind the request (Cloudflare Access), "lan", or the importer's name
  *   client     for mcp, what the call presented (client name and version, user agent): observed, not attested,
  *              and through the Authoring Portal possibly the portal's own
@@ -30,7 +31,7 @@ export interface Provenance {
   detail: ProvenanceDetail | null;
 }
 
-export type Channel = "mcp" | "capture" | "corpus-mcp" | "zotero" | "drupal" | "unknown";
+export type Channel = "mcp" | "capture" | "reader" | "corpus-mcp" | "zotero" | "drupal" | "unknown";
 
 /** What an MCP call presented about its client. Any of it may be missing. */
 export interface ClientSeen { name?: string; version?: string; user_agent?: string }
@@ -73,7 +74,7 @@ export function describeProvenance(p: Provenance | null): string {
   if (!p) return "Not recorded";
   const who = p.generative === true ? "Saved by a generative agent" : p.generative === false ? "Saved by a person" : "Not known whether a person or an agent saved it";
   const how: Record<Channel, string> = {
-    mcp: "through quote-mcp's MCP tools", capture: "on the capture page", "corpus-mcp": "in corpus-mcp, then taken over",
+    mcp: "through quote-mcp's MCP tools", capture: "on the capture page", reader: "from a book or paper reader", "corpus-mcp": "in corpus-mcp, then taken over",
     zotero: "from a Zotero note", drupal: "from the old site", unknown: "from an unrecorded source",
   };
   const client = p.client ? [p.client.name && `${p.client.name}${p.client.version ? ` ${p.client.version}` : ""}`, p.client.user_agent && `user agent ${p.client.user_agent}`].filter(Boolean).join(", ") : "";
