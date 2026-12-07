@@ -25,7 +25,7 @@ import { openReplicaState, pending, startDrain, tick } from "./drain.js";
 import { replicaScript } from "./replica.js";
 import { type ConceptSet, listSets, loadSets } from "./sets.js";
 import { configReport, siteSetting } from "./settings.js";
-import { rematchWorks } from "./rematch.js";
+import { followZoteroMerges, rematchWorks } from "./rematch.js";
 import { HELD_SQL, promote, publicChooser } from "./selection.js";
 import { repairQuotes, repairReport } from "./repair.js";
 import { AUDIT_KINDS, type AuditKind, auditOf, auditStore } from "./audit.js";
@@ -135,6 +135,9 @@ async function importCommand() {
     `Tags not in a concept scheme: ${s.unresolvedTags.length}${s.unresolvedTags.length ? ` (${s.unresolvedTags.slice(0, 25).map(([t, n]) => `${t} ${n}`).join(", ")}${s.unresolvedTags.length > 25 ? ", …" : ""})` : ""}.`,
   ].join("\n"));
   for (const a of s.absorbed) console.log(`Work ${a.from} (${a.title}) now resolves to work ${a.into}, where its quotes went.`);
+  for (const m of followZoteroMerges(db, { primary: config.library })) {
+    console.log(`Work ${m.work} (${m.title}): Zotero merged ${m.from.slice(7)} into ${m.to.slice(7)}, so its ${m.quotes} quote${m.quotes === 1 ? "" : "s"} moved to work ${m.into}, and quote:${m.work} still resolves.`);
+  }
   const corpus = corpusConfig();
   if (corpus) {
     try {
