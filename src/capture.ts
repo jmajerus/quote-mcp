@@ -11,6 +11,7 @@ import { absorbWork } from "./rematch.js";
 import { syncLibrary } from "./sync.js";
 import { type ApiItem, ZoteroClient, needsKey, zoteroConfig } from "./zotero.js";
 import { refreshSentences } from "./selection.js";
+import { type ItemRef, type PapersClient, hasPaper, keepsAnchor } from "./papers.js";
 
 /**
  * add_quote: a quote saved by an agent (docs/dev-briefs/holdings-and-quotes.md §2.1). For a work with a
@@ -59,6 +60,11 @@ export class CorpusError extends Error {
 
 export interface CorpusClient {
   baseUrl: string;
+  /** Which service: corpus-mcp (Calibre books; the default) or papers-mcp (Zotero items' PDFs, src/papers.ts). */
+  kind?: "corpus" | "papers";
+  /** Its name, and what it checks words against, for messages; corpus-mcp and "the Calibre book" when unset. */
+  name?: string;
+  noun?: string;
   verify(request: { book: string; text: string; file_page?: number }): Promise<Verified>;
   anchor(quoteId: number, anchor: Record<string, unknown>): Promise<unknown>;
   dropAnchor(quoteId: number): Promise<void>;
@@ -96,7 +102,7 @@ export function corpusClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000
     return body as never;
   };
   return {
-    baseUrl,
+    baseUrl, kind: "corpus", name: "corpus-mcp", noun: "the Calibre book",
     booksFeed: async (etag) => {
       let res: Response;
       try {
@@ -282,6 +288,8 @@ interface Target {
   known?: number;
   book: string | null;
   label: string;
+  /** The Zotero item, when the key names one: papers-mcp is asked about it when it has the item's PDF. */
+  item?: { library: string; key: string };
 }
 
 function target(db: DB, key: string, primary: string | null): Target {
@@ -292,7 +300,9 @@ function target(db: DB, key: string, primary: string | null): Target {
       .pluck().get(Number(quote[1]), quote[1]) as number | undefined;
     if (id === undefined) throw new ToolError(`No work ${k}.`);
     const w = db.prepare("SELECT match, zotero_library, zotero_key FROM works WHERE id = ?").get(id) as { match: string; zotero_library: string | null; zotero_key: string | null };
-    if (w.match === "zotero" && w.zotero_library && w.zotero_key) return { work: () => id, known: id, book: bookKey(db, w.zotero_library, w.zotero_key, primary), label: k };
+    if (w.match === "zotero" && w.zotero_library && w.zotero_key) {
+      return { work: () => id, known: id, book: bookKey(db, w.zotero_library, w.zotero_key, primary), label: k, item: { library: w.zotero_library, key: w.zotero_key } };
+    }
     // A work add_quote made for a Calibre book not in Zotero is checked against that book again.
     const uuid = db.prepare("SELECT ref FROM work_origins WHERE kind = 'calibre' AND work_id = ? LIMIT 1").pluck().get(id) as string | undefined;
     return { work: () => id, known: id, book: uuid ?? null, label: k };
@@ -300,10 +310,10 @@ function target(db: DB, key: string, primary: string | null): Target {
   const zotero = /^zotero:((?:users|groups)\/\d+)\/([A-Z0-9]{8})$/i.exec(k);
   if (zotero) {
     const [library, itemKey] = [zotero[1], zotero[2].toUpperCase()];
-    return { work: () => zoteroWork(db, library, itemKey), known: knownZoteroWork(db, library, itemKey), book: bookKey(db, library, itemKey, primary), label: k };
+    return { work: () => zoteroWork(db, library, itemKey), known: knownZoteroWork(db, library, itemKey), book: bookKey(db, library, itemKey, primary), label: k, item: { library, key: itemKey } };
   }
   const it = itemByKey(db, k, primary);
-  if (it) return { work: () => zoteroWork(db, it.library, it.key), known: knownZoteroWork(db, it.library, it.key), book: bookKey(db, it.library, it.key, primary), label: k };
+  if (it) return { work: () => zoteroWork(db, it.library, it.key), known: knownZoteroWork(db, it.library, it.key), book: bookKey(db, it.library, it.key, primary), label: k, item: { library: it.library, key: it.key } };
   // A Calibre book's UUID names the work add_quote made for it, if any; otherwise, and for a book id, corpus-mcp says which work it is.
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)) {
     const known = knownCalibreWork(db, k);
@@ -344,6 +354,8 @@ export interface AddQuoteArgs {
 
 export interface AddQuoteOptions {
   corpus: CorpusClient | null; primary?: string | null; actor?: string;
+  /** papers-mcp, which checks a Zotero item's words when it has indexed the item's PDF (src/papers.ts); null or absent when off. */
+  papers?: PapersClient | null;
   /**
    * Where the quote came from: an agent (the default), corpus-mcp's own quotes taken over by importCorpusQuotes,
    * or the capture page, where a person speaks a paper book's quote. A capture is saved transcribed and isn't
@@ -457,6 +469,8 @@ interface Plan {
   position: { section: string | null; page_label: string | null; file_page: number | null } | null; anchor: Record<string, unknown> | null; book: Book | null; exact: boolean; note: string;
   /** corpus-mcp's restoration of lost letters, kept with the origin beside the reading it gave (src/edits.ts bookText). */
   restored?: Restored;
+  /** The Zotero item papers-mcp checked the words against, in place of a Calibre book. */
+  item?: ItemRef;
 }
 
 /**
@@ -501,7 +515,10 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   const same = t.known !== undefined && origin !== "corpus" ? alreadySaved(db, origin, requestId, t.known, text) : undefined;
   if (same) return same;
   const spoken = origin === "capture";
-  const plan = await planQuote(db, t, text, pagesOf(args), spoken ? null : o.corpus, spoken);
+  // A Zotero item whose PDF papers-mcp has indexed is checked there; anything else by corpus-mcp.
+  const paper = !spoken && o.papers && t.item && hasPaper(db, t.item.library, t.item.key) ? t.item : null;
+  const source = spoken ? null : paper ? o.papers! : o.corpus;
+  const plan = await planQuote(db, paper ? { ...t, book: `zotero:${paper.library}/${paper.key}` } : t, text, pagesOf(args), source, spoken);
 
   const saving = save(db, args, plan, requestId, o.actor ?? origin, origin, o.source, o.caller);
   if (typeof saving !== "number" && !("takenOver" in saving)) return saving;
@@ -509,14 +526,14 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   const id = typeof saving === "number" ? saving : (saving.takenOver as number);
   let anchored = false;
   const warnings: string[] = [];
-  if (plan.anchor && o.corpus) {
-    anchored = await postAnchor(db, o.corpus, id, plan.anchor, hintOf(args));
-    if (!anchored) warnings.push("corpus-mcp didn't store the anchor; the quote is flagged anchor_missing and the next import posts it again.");
+  if (plan.anchor && source) {
+    anchored = await postAnchor(db, source, id, plan.anchor, hintOf(args));
+    if (!anchored) warnings.push(`${source.name ?? "corpus-mcp"} didn't store the anchor; the quote is flagged anchor_missing and the next import posts it again.`);
   }
   if (takenOver) return { saved: false, taken_over: true, reason: "The work already had these words; corpus-mcp's quote was joined to it.", anchored, warnings, ...sourceOf(db, id), book: plan.book, quote: getQuote(db, id) };
-  if (plan.status === "verified" && !plan.exact) warnings.push("The text is the book's wording, which differs from what was sent (quote marks, spacing, or case).");
+  if (plan.status === "verified" && !plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
   if (plan.status === "transcribed") warnings.push(plan.note);
-  return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
+  return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
 }
 
 /** The Calibre book a saved quote was checked against, and its position there (both names), for add_quote's answer. */
@@ -550,22 +567,26 @@ async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: 
     if (!t.work) throw new ToolError(`${t.label} is a Calibre book with no work here yet, and corpus-mcp, which would say which work it is, is off (CORPUS_BASE). Pass the work's key from find_work instead.`);
     return transcribed(t.work(), t.book ? "Saved transcribed: corpus-mcp is off here, so the words weren't checked against the book." : "Saved transcribed: the work has no Calibre book to check against.");
   }
+  const papers = corpus.kind === "papers";
+  const name = corpus.name ?? "corpus-mcp", noun = corpus.noun ?? "the Calibre book";
   let v: Verified;
   try {
     v = await corpus.verify({ book: t.book, text, ...(pages.hint ? { file_page: pages.hint } : {}) });
   } catch (error) {
     if (!(error instanceof CorpusError)) throw error;
     if (error.code === "no-book") {
-      if (!t.work) throw new ToolError(`corpus-mcp has no book ${t.label}.`, { error: "no-book" });
-      return transcribed(t.work(), "Saved transcribed: there's no Calibre book of this work to check the words against.");
+      if (!t.work) throw new ToolError(`${name} has no ${papers ? "paper" : "book"} ${t.label}.`, { error: "no-book" });
+      return transcribed(t.work(), `Saved transcribed: there's no ${papers ? "PDF" : "Calibre book"} of this work to check the words against.`);
     }
     if (error.code === "no-text") {
-      const book = error.body?.book as Book | undefined;
-      return transcribed(book ? bookWork(db, book) : t.work!(), "Saved transcribed: the Calibre book has no usable text to check the words against.", book ?? null);
+      // papers-mcp names the item, which is the target's own; corpus-mcp names the book, which may place the work.
+      const book = papers ? undefined : (error.body?.book as Book | undefined);
+      return transcribed(book ? bookWork(db, book) : t.work!(), `Saved transcribed: ${noun} has no usable text to check the words against.`, book ?? null);
     }
     if (error.code === "ambiguous") {
-      const books = (error.body?.books as Book[] | undefined) ?? [];
-      throw new ToolError(`${t.label} names ${books.length} Calibre books; pass one's book_id as work: ${books.map((b) => `${b.book_id} (${b.title}${b.year ? `, ${b.year}` : ""})`).join("; ")}. Nothing was saved.`, { error: "ambiguous", books });
+      const books = (error.body?.books as (Book | ItemRef)[] | undefined) ?? [];
+      const keyOf = (b: Book | ItemRef) => ("book_id" in b ? b.book_id : `zotero:${b.library}/${b.key}`);
+      throw new ToolError(`${t.label} names ${books.length} ${papers ? "Zotero items" : "Calibre books"}; pass one's key as work: ${books.map((b) => `${keyOf(b)} (${b.title}${"year" in b && b.year ? `, ${b.year}` : ""})`).join("; ")}. Nothing was saved.`, { error: "ambiguous", books });
     }
     throw new ToolError(`${error.message}. Nothing was saved; try again.`, { error: "corpus-unavailable" });
   }
@@ -575,14 +596,15 @@ async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: 
   }
   const files = filePages(v.anchor);
   checkPages(pages, v, files);
-  // The work comes from the book corpus-mcp matched, unless the caller named it and the book isn't in Zotero.
+  // The work comes from the book corpus-mcp matched, unless the caller named it and the book isn't in Zotero; a paper's is its item's.
   const work = v.book.zotero ? bookWork(db, v.book) : t.work ? t.work() : calibreWork(db, v.book);
+  const item = papers ? (v as unknown as { item: ItemRef }).item : undefined;
   // A printed page when the book has one; an EPUB has none, and is cited by chapter, from its section.
   const page_ = v.page_label ? v.locator?.replace(/^pp?\.\s*/, "") ?? v.page_label : null;
   const chapter = page_ ? null : chapterLocator(v.section);
   return { status: "verified", work, text: v.text, locatorKind: chapter ? "chapter" : "page", locator: page_ ?? chapter, section: v.locator ? null : v.section,
-    position: { section: v.section, page_label: v.page_label, file_page: files?.start ?? null }, anchor: v.anchor, book: v.book, exact: v.exact, note: "",
-    ...(v.restored ? { restored: v.restored } : {}) };
+    position: { section: v.section, page_label: v.page_label, file_page: files?.start ?? null }, anchor: v.anchor, book: item ? null : v.book, exact: v.exact, note: "",
+    ...(v.restored ? { restored: v.restored } : {}), ...(item ? { item } : {}) };
 }
 
 /**
@@ -619,7 +641,7 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
   // A chapter of an EPUB has no page: its section is the place, kept in the comment.
   const comment = [plan.section ? `Section: ${plan.section}` : null, args.comment?.trim() || null].filter(Boolean).join("\n\n") || null;
   const raw = JSON.stringify({ request: { ...args, request_id: requestId }, ...(source ? { source } : {}), ...(plan.book ? { book: plan.book } : {}),
-    ...(plan.position ? { position: plan.position } : {}), ...(plan.anchor ? { anchor: plan.anchor } : {}),
+    ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), ...(plan.anchor ? { anchor: plan.anchor } : {}),
     ...(plan.restored ? { restored: { ...plan.restored, text: plan.text } } : {}) });
   return db.transaction((): number | Record<string, unknown> => {
     if (origin === "corpus") {
@@ -635,7 +657,9 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     if (plan.book) keepCalibreBook(db, plan.book, stamp);
     const tags = [...new Set((args.tags ?? []).map((t) => t.trim()).filter(Boolean))];
     for (const tag of tags) db.prepare("INSERT OR IGNORE INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, ?, ?, ?)").run(id, tag, conceptOf(db, tag), origin);
-    const how = plan.status === "verified" ? `checked against Calibre book ${plan.book!.book_id}${plan.exact ? "" : "; the wording is the book's"}` : plan.note;
+    const how = plan.status === "verified"
+      ? plan.item ? `checked against the PDF of Zotero item ${plan.item.library}/${plan.item.key} (papers-mcp)${plan.exact ? "" : "; the wording is the paper's"}`
+      : `checked against Calibre book ${plan.book!.book_id}${plan.exact ? "" : "; the wording is the book's"}` : plan.note;
     const lead = origin === "capture" ? "capture" : "add_quote";
     db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'added', ?, ?, ?, ?)")
       .run(id, stamp, plan.exact ? null : args.text, plan.text, actor, `${lead}: ${how}`);
@@ -687,7 +711,7 @@ async function postAnchor(db: DB, corpus: CorpusClient, id: number, anchor: Reco
         reverified = true;
         const text = db.prepare("SELECT text FROM quotes WHERE id = ?").pluck().get(id) as string;
         try {
-          const v = await corpus.verify({ book: String(current.calibre_uuid), text, ...(hint ? { file_page: hint } : {}) });
+          const v = await corpus.verify({ book: anchorBook(current), text, ...(hint ? { file_page: hint } : {}) });
           if (!v.match) return false;
           current = v.anchor;
         } catch {
@@ -701,10 +725,17 @@ async function postAnchor(db: DB, corpus: CorpusClient, id: number, anchor: Reco
   return false;
 }
 
-/** Posts the anchors of quotes flagged anchor_missing again. Run after each import. */
+/** The key a service takes back for an anchor's source: a paper's Zotero item, or a book's Calibre UUID. */
+function anchorBook(anchor: Record<string, unknown>): string {
+  const z = anchor.zotero as { library?: string; key?: string } | undefined;
+  return z?.library && z.key ? `zotero:${z.library}/${z.key}` : String(anchor.calibre_uuid);
+}
+
+/** Posts the anchors of quotes flagged anchor_missing again, those this client keeps (a paper's or a book's). Run after each import. */
 export async function retryAnchors(db: DB, corpus: CorpusClient): Promise<{ tried: number; stored: number }> {
-  const rows = db.prepare(`SELECT q.id, o.raw FROM quotes q JOIN quote_origins o ON o.quote_id = q.id AND o.kind IN ('agent', 'corpus')
-    WHERE EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = ?)`).all(ANCHOR_MISSING) as { id: number; raw: string }[];
+  const rows = (db.prepare(`SELECT q.id, o.raw FROM quotes q JOIN quote_origins o ON o.quote_id = q.id AND o.kind IN ('agent', 'corpus')
+    WHERE EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = ?)`).all(ANCHOR_MISSING) as { id: number; raw: string }[])
+    .filter((r) => keepsAnchor(corpus, (JSON.parse(r.raw) as { anchor?: unknown }).anchor));
   let stored = 0;
   for (const r of rows) {
     const raw = JSON.parse(r.raw) as { anchor?: Record<string, unknown>; request?: AddQuoteArgs };
@@ -768,15 +799,18 @@ export interface AnchorChanges { log: string; changes: AnchorChange[]; last: num
  * this store doesn't have are passed over.
  */
 export async function followAnchors(db: DB, corpus: CorpusClient): Promise<{ read: number; lost: number; found: number; updated: number; relabelled: number; from: number; to: number }> {
-  let log = getMeta(db, "corpus_anchor_log");
-  let since = Number(getMeta(db, "corpus_anchor_seq") ?? 0);
+  // Each service numbers its own changes: corpus-mcp's are kept under corpus_anchor_*, papers-mcp's under papers_anchor_*.
+  const [logKey, seqKey] = [`${corpus.kind ?? "corpus"}_anchor_log`, `${corpus.kind ?? "corpus"}_anchor_seq`];
+  const name = corpus.name ?? "corpus-mcp", noun = corpus.kind === "papers" ? "paper's PDF" : "book's file";
+  let log = getMeta(db, logKey);
+  let since = Number(getMeta(db, seqKey) ?? 0);
   const counts = { read: 0, lost: 0, found: 0, updated: 0, relabelled: 0, from: since, to: since };
   const flagged = (id: number, flag: string) =>
     db.prepare("SELECT 1 FROM quotes q WHERE id = ? AND EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = ?)").pluck().get(id, flag) !== undefined;
   const setFlag = (id: number, flag: string, on: boolean, stamp: string) => {
     if (flagged(id, flag) === on) return false;
     db.prepare(`UPDATE quotes SET flags = ${on ? "json_insert(flags, '$[#]', ?)" : "(SELECT json_group_array(value) FROM json_each(flags) WHERE value != ?)"},
-      updated_at = ?, updated_by = 'corpus-mcp' WHERE id = ?`).run(flag, stamp, id);
+      updated_at = ?, updated_by = ? WHERE id = ?`).run(flag, stamp, name, id);
     return true;
   };
   for (;;) {
@@ -788,13 +822,15 @@ export async function followAnchors(db: DB, corpus: CorpusClient): Promise<{ rea
     }
     if (!page.changes.length) break;
     // A page that doesn't move past `since` would be read again forever.
-    if (page.changes.at(-1)!.seq <= since) throw new Error(`corpus-mcp's anchor changes after ${since} ended at ${page.changes.at(-1)!.seq}; stopped following them.`);
+    if (page.changes.at(-1)!.seq <= since) throw new Error(`${name}'s anchor changes after ${since} ended at ${page.changes.at(-1)!.seq}; stopped following them.`);
     db.transaction(() => {
       for (const c of page.changes) {
         counts.read++;
         const origin = db.prepare(`SELECT o.rowid, o.raw FROM quote_origins o JOIN quotes q ON q.id = o.quote_id WHERE o.quote_id = ? AND o.kind IN ('agent', 'corpus')
           AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC LIMIT 1`).get(c.quote_id) as { rowid: number; raw: string } | undefined;
         if (!origin || c.kind === "deleted") continue;
+        // A quote whose anchor the other service keeps (a book's, or a paper's) isn't this feed's to change.
+        if (!keepsAnchor(corpus, (JSON.parse(origin.raw) as { anchor?: unknown }).anchor)) continue;
         const stamp = now();
         // An orphaned change carries the last anchor with sha256 null; the one kept stays the last good one.
         if (c.anchor && c.kind !== "orphaned") {
@@ -802,30 +838,30 @@ export async function followAnchors(db: DB, corpus: CorpusClient): Promise<{ rea
           if (JSON.stringify(raw.anchor) !== JSON.stringify(c.anchor)) {
             db.prepare("UPDATE quote_origins SET raw = ? WHERE rowid = ?").run(JSON.stringify({ ...raw, anchor: c.anchor }), origin.rowid);
             counts.updated++;
-            if (relabel(db, c, raw.anchor as AnchorLabels | undefined, stamp)) counts.relabelled++;
+            if (relabel(db, c, raw.anchor as AnchorLabels | undefined, stamp, name)) counts.relabelled++;
           }
         }
         if (c.kind === "orphaned") {
           if (setFlag(c.quote_id, ANCHOR_LOST, true, stamp)) {
             counts.lost++;
-            db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'anchor_lost', NULL, NULL, 'corpus-mcp', ?)")
-              .run(c.quote_id, stamp, `corpus-mcp change ${c.seq}: the book's file changed and no longer has these words`);
+            db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'anchor_lost', NULL, NULL, ?, ?)")
+              .run(c.quote_id, stamp, name, `${name} change ${c.seq}: the ${noun} changed and no longer has these words`);
           }
         } else if (setFlag(c.quote_id, ANCHOR_LOST, false, stamp)) {
           counts.found++;
-          db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'anchor_found', NULL, NULL, 'corpus-mcp', ?)")
-            .run(c.quote_id, stamp, `corpus-mcp change ${c.seq}: ${c.kind === "found" ? "found in the book again" : "anchored again"}`);
+          db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'anchor_found', NULL, NULL, ?, ?)")
+            .run(c.quote_id, stamp, name, `${name} change ${c.seq}: ${c.kind === "found" ? `found in the ${corpus.kind === "papers" ? "paper" : "book"} again` : "anchored again"}`);
         }
       }
       since = page.changes.at(-1)!.seq;
-      setMeta(db, "corpus_anchor_log", log!);
-      setMeta(db, "corpus_anchor_seq", String(since));
+      setMeta(db, logKey, log!);
+      setMeta(db, seqKey, String(since));
     })();
   }
   // Kept even when no change was read, so a new, empty log's 0 replaces the old log's change number.
   if (log !== undefined) {
-    setMeta(db, "corpus_anchor_log", log);
-    setMeta(db, "corpus_anchor_seq", String(since));
+    setMeta(db, logKey, log);
+    setMeta(db, seqKey, String(since));
   }
   refreshSentences(db);
   counts.to = since;
@@ -930,17 +966,17 @@ interface AnchorLabels { page_label?: string | null; end_page_label?: string | n
  * with a history entry, when it is still the page the old anchor gave. A page set to anything else (a person's
  * correction) is left alone; `quote-mcp locators` lists those.
  */
-function relabel(db: DB, c: AnchorChange, before: AnchorLabels | undefined, stamp: string): boolean {
+function relabel(db: DB, c: AnchorChange, before: AnchorLabels | undefined, stamp: string, name = "corpus-mcp"): boolean {
   const after = c.anchor as AnchorLabels;
   if (!before?.page_label || !after.page_label) return false;
   const [from, to] = [pageSpan(before.page_label, before.end_page_label), pageSpan(after.page_label, after.end_page_label)];
   if (from === to) return false;
   const q = db.prepare("SELECT locator FROM quotes WHERE id = ? AND locator_kind = 'page'").get(c.quote_id) as { locator: string | null } | undefined;
   if (!q?.locator || q.locator.replace(/-/g, "–") !== from) return false;
-  db.prepare("UPDATE quotes SET locator = ?, updated_at = ?, updated_by = 'corpus-mcp' WHERE id = ?").run(to, stamp, c.quote_id);
-  db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'locator', ?, ?, 'corpus-mcp', ?)")
-    .run(c.quote_id, stamp, JSON.stringify({ locator: `p. ${q.locator}` }), JSON.stringify({ locator: `p. ${to}` }),
-      `corpus-mcp change ${c.seq}: the book's pages were relabelled, and the passage is on printed page ${to}`);
+  db.prepare("UPDATE quotes SET locator = ?, updated_at = ?, updated_by = ? WHERE id = ?").run(to, stamp, name, c.quote_id);
+  db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'locator', ?, ?, ?, ?)")
+    .run(c.quote_id, stamp, JSON.stringify({ locator: `p. ${q.locator}` }), JSON.stringify({ locator: `p. ${to}` }), name,
+      `${name} change ${c.seq}: the ${name === "papers-mcp" ? "paper's" : "book's"} pages were relabelled, and the passage is on printed page ${to}`);
   return true;
 }
 

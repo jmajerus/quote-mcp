@@ -16,7 +16,7 @@ Typical flow: search_quotes (words, a concept, an author, or a work) → get_quo
 Beside quotes are notes: your own words at a page, or about a whole work, with no quoted text (kind "note"; the words are in note). Search finds both unless kind is given; cite_quote on a note gives the work and the place, not a quotation.
 Words in a search are looked for in the quote's text and comment only, so a phrase search finds sources that use the phrase; to find quotes tagged with a concept, use concept (or tag).
 A quote's status is "transcribed" (typed or OCR'd from the book, not checked against a text) or "unparsed" (not yet split from its note; left out of search by default). Flags such as ocr_suspect or no_locator say what to check before quoting. When a work has several editions in Zotero, cite_quote lists them under editions, each with its citekey; cite the one the page number belongs to.
-To save a quote, use add_quote with a work key from holdings-mcp's find_work (or a citekey): when the work has a Calibre book, the words are checked against its text and saved as the book has them (status "verified"); with no match nothing is saved and the closest passages come back. A paper book's quote is saved "transcribed". For a chapter of an edited volume, give its chapter_author when saving. A book filed in Zotero moments ago works too: a key the mirror lacks brings it up to date first. To change a saved quote, update_quote sets its tags and comment; its text, page, or chapter author change only by propose_quote_fix, which a person accepts. delete_quote removes a quote an agent saved. corpus-mcp's save_quote, update_quote, and delete_quote are retired: its quotes are here now.`;
+To save a quote, use add_quote with a work key from holdings-mcp's find_work (or a citekey): when the work has a Calibre book, or is a Zotero item whose PDF papers-mcp has indexed, the words are checked against its text and saved as the book or paper has them (status "verified"); with no match nothing is saved and the closest passages come back. A paper book's quote is saved "transcribed". For a chapter of an edited volume, give its chapter_author when saving. A book filed in Zotero moments ago works too: a key the mirror lacks brings it up to date first. To change a saved quote, update_quote sets its tags and comment; its text, page, or chapter author change only by propose_quote_fix, which a person accepts. delete_quote removes a quote an agent saved. corpus-mcp's save_quote, update_quote, and delete_quote are retired: its quotes are here now.`;
 
 function json(value: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
@@ -41,7 +41,7 @@ async function runAsync(body: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-/** What add_quote needs: a writable connection to the store (the server's own is read-only), and corpus-mcp. */
+/** What add_quote needs: a writable connection to the store (the server's own is read-only), corpus-mcp, and papers-mcp. */
 export interface Capture extends Omit<AddQuoteOptions, "actor"> {
   writer: () => DB;
   /** Replaces the ISBN lookup, in tests. */
@@ -145,7 +145,7 @@ export function createServer(db: DB, sets: ConceptSet[] = [], capture?: Capture,
   if (capture) {
     server.registerTool("add_quote", {
       title: "Add a quote",
-      description: `Save a quote from a work. When the work has a Calibre book with text, corpus-mcp checks the words against it first: on a match the quote is saved with the book's exact wording and printed page (for an EPUB, which has no printed pages, its chapter: "chap. 7.2"), status "verified"; with no match nothing is saved and the error lists the closest passages, so quote again from those. Two kinds of page number: file_page is the position in the book's file (corpus-mcp's read_book page), page_label the number printed on the page, the one to cite; give either, both, or neither. Each one given is checked against where corpus-mcp finds the passage, and nothing is saved when they disagree (error page-mismatch, naming both). A work with no Calibre book (a paper book) is saved "transcribed", with the page_label you give. A retry with the same request_id, or the same words for the same work, returns the quote already saved. The answer carries book, the Calibre book it was checked against (null when it wasn't), and for a verified quote position: section, page_label, and file_page. Tags that aren't concepts are kept as written (see worklist unresolved_tags).`,
+      description: `Save a quote from a work. When the work is a Zotero item whose PDF papers-mcp has indexed, papers-mcp checks the words against the PDF, and the answer carries item (the Zotero item) where it would carry book; otherwise, when the work has a Calibre book with text, corpus-mcp checks the words against it first: on a match the quote is saved with the book's exact wording and printed page (for an EPUB, which has no printed pages, its chapter: "chap. 7.2"), status "verified"; with no match nothing is saved and the error lists the closest passages, so quote again from those. Two kinds of page number: file_page is the position in the book's file (corpus-mcp's read_book page), page_label the number printed on the page, the one to cite; give either, both, or neither. Each one given is checked against where corpus-mcp finds the passage, and nothing is saved when they disagree (error page-mismatch, naming both). A work with no Calibre book (a paper book) is saved "transcribed", with the page_label you give. A retry with the same request_id, or the same words for the same work, returns the quote already saved. The answer carries book, the Calibre book it was checked against (null when it wasn't), and for a verified quote position: section, page_label, and file_page. Tags that aren't concepts are kept as written (see worklist unresolved_tags).`,
       inputSchema: {
         work: z.string().describe("The work: a key from holdings-mcp's find_work (zotero:<library>/<key> or quote:<id>), a citekey, a Zotero item key, or a Calibre book id (main:42)"),
         text: z.string().max(MAX_QUOTE).describe("The words quoted, as in the book"),
@@ -159,7 +159,7 @@ export function createServer(db: DB, sets: ConceptSet[] = [], capture?: Capture,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     }, (args, extra) => runAsync(() => addQuote(capture.writer(), args, {
-      corpus: capture.corpus, primary: capture.primary, refreshZotero: capture.refreshZotero, caller: { by: caller.by ?? null, client: clientSeen(server, extra) },
+      corpus: capture.corpus, papers: capture.papers, primary: capture.primary, refreshZotero: capture.refreshZotero, caller: { by: caller.by ?? null, client: clientSeen(server, extra) },
     })));
 
     server.registerTool("update_quote", {
@@ -195,7 +195,7 @@ export function createServer(db: DB, sets: ConceptSet[] = [], capture?: Capture,
       description: "Delete a quote that an agent saved (add_quote) or that came from corpus-mcp, and drop its anchor there. A quote imported from a Zotero note or the old site can't be deleted here, since the next import would bring it back. The quote as it was stays in its history.",
       inputSchema: { id: quoteId, reason: z.string().min(1).max(500).describe("Why it's deleted, for the history") },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    }, ({ id, reason }) => runAsync(() => deleteQuote(capture.writer(), capture.corpus, id, reason, "agent")));
+    }, ({ id, reason }) => runAsync(() => deleteQuote(capture.writer(), capture.corpus, id, reason, "agent", capture.papers ?? null)));
   }
 
   return server;
