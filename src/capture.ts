@@ -182,6 +182,13 @@ function item(db: DB, library: string, key: string): Item | undefined {
   return row && { library, key, data: JSON.parse(row.data) };
 }
 
+/** A Zotero item as papers-mcp would name it, from the mirror and the copy of papers-mcp's items feed. */
+function paperRef(db: DB, library: string, key: string): ItemRef {
+  const data = item(db, library, key)?.data;
+  const listed = db.prepare("SELECT json_extract(data, '$.citekey') FROM paper_items WHERE library = ? AND key = ?").pluck().get(library, key) as string | null | undefined;
+  return { library, key, title: typeof data?.title === "string" ? data.title : "", citekey: (data && citekeyOf(data)) ?? listed ?? null };
+}
+
 /** The store's work for a Zotero item, if it has one. */
 function knownZoteroWork(db: DB, library: string, key: string): number | undefined {
   return db.prepare(`SELECT id FROM works WHERE zotero_library = ? AND zotero_key = ?
@@ -357,6 +364,11 @@ export interface AddQuoteOptions {
   /** papers-mcp, which checks a Zotero item's words when it has indexed the item's PDF (src/papers.ts); null or absent when off. */
   papers?: PapersClient | null;
   /**
+   * Set by papers-mcp's reader (POST /api/papers/quotes): the selection is from a paper papers-mcp has, so it's checked
+   * there even before the import has copied papers-mcp's items feed; refused when papers-mcp is off or the work isn't a Zotero item.
+   */
+  papersReader?: boolean;
+  /**
    * Where the quote came from: an agent (the default), corpus-mcp's own quotes taken over by importCorpusQuotes,
    * or the capture page, where a person speaks a paper book's quote. A capture is saved transcribed and isn't
    * checked against a Calibre text: speech is a draft the person corrects, and a near miss would otherwise save nothing.
@@ -516,9 +528,14 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (same) return same;
   const spoken = origin === "capture";
   // A Zotero item whose PDF papers-mcp has indexed is checked there; anything else by corpus-mcp.
-  const paper = !spoken && o.papers && t.item && hasPaper(db, t.item.library, t.item.key) ? t.item : null;
-  const source = spoken ? null : paper ? o.papers! : o.corpus;
-  const plan = await planQuote(db, paper ? { ...t, book: `zotero:${paper.library}/${paper.key}` } : t, text, pagesOf(args), source, spoken);
+  if (o.papersReader && !t.item) throw new ToolError(`papers-mcp's reader saves quotes from a Zotero item; ${t.label} isn't one. Nothing was saved.`, { error: "bad-request" });
+  if (o.papersReader && !o.papers) throw new ToolError("papers-mcp is off here (PAPERS_BASE), so a paper's words can't be checked. Nothing was saved.", { error: "papers-off" });
+  // A paper is a Zotero item papers-mcp has indexed (its items feed, as the import copied it), or any item its reader sends.
+  const paper = !spoken && t.item && (o.papersReader || hasPaper(db, t.item.library, t.item.key)) ? t.item : null;
+  const source = spoken ? null : paper && o.papers ? o.papers : o.corpus;
+  const plan = await planQuote(db, paper && o.papers ? { ...t, book: `zotero:${paper.library}/${paper.key}` } : t, text, pagesOf(args), source, spoken);
+  // A paper's quote saved transcribed (papers-mcp off, or without the item or its text) still names the item, so the reader finds it.
+  if (paper && plan.status === "transcribed" && !plan.item) plan.item = paperRef(db, paper.library, paper.key);
 
   const saving = save(db, args, plan, requestId, o.actor ?? origin, origin, o.source, o.caller);
   if (typeof saving !== "number" && !("takenOver" in saving)) return saving;

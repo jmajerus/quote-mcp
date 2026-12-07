@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { type AnchorChange, type CorpusClient, addQuote, followAnchors, retryAnchors } from "../src/capture.js";
-import { paperQuotes } from "../src/corpus-api.js";
+import http from "node:http";
+import { handleCorpusQuotes, paperQuotes } from "../src/corpus-api.js";
 import { deleteQuote } from "../src/edits.js";
 import type { DB } from "../src/db.js";
 import { getMeta } from "../src/db.js";
@@ -186,5 +187,56 @@ describe("add_quote for a paper", () => {
     const r = await addQuote(db, { work: `zotero:${PRIMARY}/${KEY}`, text: "The effect was different after all" }, options());
     expect(r).toMatchObject({ anchored: true });
     expect(fake.verified.map((v) => v.item)).toEqual([`zotero:${PRIMARY}/${KEY}`, `zotero:${PRIMARY}/${KEY}`]);
+  });
+});
+
+describe("papers-mcp's reader route", () => {
+  const serve = async (withPapers = true) => {
+    const capture = { writer: () => db, corpus: idleCorpus(asked), papers: withPapers ? papers() : null, primary: PRIMARY };
+    const server = http.createServer((req, res) => void handleCorpusQuotes(db, capture, req, res, new URL(req.url ?? "/", "http://x"), "papers"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/papers/quotes`;
+    const post = (body: unknown) => fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { base, post, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  };
+
+  it("checks a selection at papers-mcp even before the import has copied the item, and lists the paper's quotes", async () => {
+    fake.items = [];
+    fake.etag = '"none"';
+    await refreshPaperItems(db, papers());
+    expect(hasPaper(db, PRIMARY, KEY)).toBe(false);
+    const s = await serve();
+    try {
+      const made = await s.post({ work: `zotero:${PRIMARY}/${KEY}`, text: "The effect was different after all", by: "jo@example.org" });
+      expect(made.status).toBe(201);
+      const answer = (await made.json()) as { status: string; item: { key: string }; quote: { id: number } };
+      expect(answer).toMatchObject({ status: "verified", item: { key: KEY } });
+      expect(fake.verified).toHaveLength(1);
+      expect(asked).toEqual([]);
+      expect(db.prepare("SELECT actor FROM history WHERE quote_id = ? AND kind = 'added'").pluck().get(answer.quote.id)).toBe("papers-mcp:jo@example.org");
+      const listed = (await (await fetch(`${s.base}?item=zotero:${PRIMARY}/${KEY}`)).json()) as { quotes: { id: number }[] };
+      expect(listed.quotes.map((q) => q.id)).toEqual([answer.quote.id]);
+      // The reader saves only a Zotero item's words.
+      expect((await s.post({ work: "main:42", text: "Anything" })).status).toBe(400);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("refuses a selection when papers-mcp is off here", async () => {
+    const s = await serve(false);
+    try {
+      const refused = await s.post({ work: `zotero:${PRIMARY}/${KEY}`, text: "The effect was different after all" });
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ error: "papers-off" });
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("keeps the item on a paper's quote saved transcribed because papers-mcp is off", async () => {
+    const r = await addQuote(db, { work: `zotero:${PRIMARY}/${KEY}`, text: "Typed while papers-mcp was off." }, { corpus: null, papers: null, primary: PRIMARY });
+    expect(r).toMatchObject({ saved: true, status: "transcribed", item: { library: PRIMARY, key: KEY, citekey: expect.anything() } });
+    expect(paperQuotes(db, PRIMARY, KEY).quotes.map((q) => q.text)).toContain("Typed while papers-mcp was off.");
   });
 });

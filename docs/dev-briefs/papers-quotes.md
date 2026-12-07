@@ -56,6 +56,10 @@ Base URL: `PAPERS_BASE`, by default `http://papers-mcp.localdomain:8000`. Every 
     whose anchor names it, with the same fields as `/api/corpus/quotes`.
   - `POST /api/papers/quotes` saves a selection, as `POST /api/corpus/quotes` does, and names
     papers-mcp in the quote's history.
+    - It always asks papers-mcp, even for a PDF indexed since the last import.
+    - It answers 400 when the work isn't a Zotero item, and 503 `papers-off` when papers-mcp is off.
+- **A paper's quote saved transcribed still records its Zotero `item`,** so the Reader finds it.
+  That covers papers-mcp being off, not knowing the item, or having no text for it.
 
 ## Stage 6: papers moved from Calibre to Zotero (not built)
 

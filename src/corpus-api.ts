@@ -28,9 +28,10 @@ import { locatorText } from "./queries.js";
  *   GET  /api/papers/quotes?item=zotero:<library>/<key>
  *        → { item, quotes: [the same fields] }: the quotes checked against the item's PDFs, by the item papers-mcp named
  *          when the quote was saved, or the item its anchor names now.
- *   POST /api/papers/quotes  the same body and answers as POST /api/corpus/quotes. add_quote sends the work to
- *        papers-mcp when papers-mcp has indexed its PDF, so either path saves a paper's quote; this one names the
- *        reader in the quote's history.
+ *   POST /api/papers/quotes  the same body and answers as POST /api/corpus/quotes, and the work must be a Zotero
+ *        item. It's checked by papers-mcp whatever the copy of its items feed says (a PDF indexed since the last
+ *        import), and papers-mcp is named in the quote's history. 400 when the work isn't a Zotero item; 503
+ *        { error: "papers-off" } when papers-mcp is off here.
  */
 
 const MAX_BODY = 64 * 1024;
@@ -140,14 +141,16 @@ export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, r
       return;
     }
     if (!capture) return send(res, 503, { error: "no-capture", message: "Saving quotes isn't set up on this server." });
+    if (reader === "papers" && !capture.papers) return send(res, 503, { error: "papers-off", message: "papers-mcp is off here (PAPERS_BASE), so a paper's words can't be checked." });
     if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "bad-request", message: "Send application/json." });
     const { by, ...args } = quoteArgs(await readJson(req));
-    const answer = await addQuote(capture.writer(), args, { corpus: capture.corpus, papers: capture.papers, primary: capture.primary, refreshZotero: capture.refreshZotero, actor: `${reader}-mcp${by ? `:${by}` : ""}` });
+    const answer = await addQuote(capture.writer(), args, { corpus: capture.corpus, papers: capture.papers, primary: capture.primary, refreshZotero: capture.refreshZotero,
+      actor: `${reader}-mcp${by ? `:${by}` : ""}`, ...(reader === "papers" ? { papersReader: true } : {}) });
     return send(res, answer.saved ? 201 : 200, answer);
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
     const code = String(error.data?.error ?? "not-saved");
     // data.message, when there is one, is the message without what the answer carries as data (the closest passages).
-    send(res, code === "bad-request" ? 400 : code === "corpus-unavailable" ? 502 : 422, { ...error.data, error: code, message: (error.data?.message as string | undefined) ?? error.message });
+    send(res, code === "bad-request" ? 400 : code === "corpus-unavailable" ? 502 : code === "papers-off" ? 503 : 422, { ...error.data, error: code, message: (error.data?.message as string | undefined) ?? error.message });
   }
 }
