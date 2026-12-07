@@ -3,6 +3,7 @@ import { pathSegment, queryString } from "./urls.js";
 import type { DB } from "./db.js";
 import { type AddQuoteOptions, workFromMirror } from "./capture.js";
 import { workLabel } from "./csl.js";
+import type { Waiting, WaitingItem } from "./holdings-worklist.js";
 import { type MirrorBook, type WorkHit, getWork, saveSpokenQuote, searchMirror, searchWorks } from "./dictate.js";
 import { type FiledItem, type PrintBook, filePrintBook, filedIsbn, lookupIsbn, printBookFromForm, rememberFiledItem, canonicalIsbn } from "./isbn.js";
 import { acceptOcrWord, editQuote } from "./edits.js";
@@ -95,13 +96,28 @@ const QUEUE_LABEL: Record<Queue, string> = {
   compound_tag: "Compound tags", anchor_lost: "Quotes no longer found in their book or paper", anchor_missing: "Anchors not yet stored in corpus-mcp or papers-mcp", proposals: "Proposed changes to review",
 };
 
-function overviewPage(db: DB): string {
+/**
+ * holdings-mcp's items waiting for quote-mcp (src/holdings-worklist.ts): on the admin home every one, each linked to
+ * its work's quotes; on a work's quotes page, that work's. Nothing when nothing waits; one line when holdings-mcp
+ * can't be read.
+ */
+function waitingPanel(waiting: Waiting | null | undefined, work?: number): string {
+  if (!waiting) return "";
+  if (waiting.error) return work === undefined ? `<p class="note waiting-off">${esc(waiting.error)}</p>` : "";
+  const items = work === undefined ? waiting.items : waiting.items.filter((i) => i.work?.id === work);
+  if (!items.length) return "";
+  const line = (i: WaitingItem) => `<li><span class="what">${esc(i.label)}</span>${work === undefined && i.work ? ` · <a href="/admin/quotes${qs({ work: i.work.id })}"><cite>${esc(i.work.title)}</cite></a> (work ${i.work.id})` : ""} · ${esc(i.detail)}<span class="do">${esc(i.action)}</span></li>`;
+  return `<div class="card waiting"><h2>${work === undefined ? `Waiting for quote-mcp (${items.length})` : "Waiting on this work"}</h2><ul>${items.map(line).join("")}</ul>
+<p class="note">From holdings-mcp's checks. <a href="/admin/holdings-worklist">Review or dismiss them on holdings' worklist</a>.</p></div>`;
+}
+
+function overviewPage(db: DB, waiting?: Waiting | null): string {
   const o = overview(db);
   const cards = [["Quotes", o.quotes, "/admin/quotes?kind=quote"], ["Notes", o.notes, "/admin/quotes?kind=note"], ["Works", o.works, "/admin/quotes"], ["Concepts", o.concepts, "/admin/concepts"]]
     .map(([k, n, href]) => `<a class="card" href="${href}" style="text-decoration:none;color:inherit"><div class="n">${n}</div><div class="k">${k}</div></a>`).join("");
   return page("Overview", "overview", `<h1>Quotes</h1><p class="sub">Last import ${esc(String(o.last_import ?? "never").slice(0, 16).replace("T", " "))} UTC · schemes: ${o.schemes.map((s) => esc((s as { label: string }).label)).join(", ")}</p>
 <form class="filters" method="get" action="/admin/quotes"><input name="q" placeholder="${esc(JUMP_PLACEHOLDER)}" aria-label="Find quotes, or go to a quote by number"><button>Find</button></form>
-<div class="grid">${cards}</div>${worklistTable(o.queues)}`);
+${waitingPanel(waiting)}<div class="grid">${cards}</div>${worklistTable(o.queues)}`);
 }
 
 function worklistTable(queues: Record<string, number>): string {
@@ -126,7 +142,7 @@ export function adminRedirect(db: DB, path: string, params: URLSearchParams): st
 
 const JUMP_PLACEHOLDER = 'Words, "a phrase", or #848 / G848';
 
-function quotesPage(db: DB, p: URLSearchParams): string {
+function quotesPage(db: DB, p: URLSearchParams, waiting?: Waiting | null): string {
   const { exact, include } = includeChoice(p.has("include") ? p.getAll("include") : null);
   // A number with no quote behind it is searched for as a word, with a note that there's no such quote.
   const number = quoteNumber(p);
@@ -146,7 +162,7 @@ function quotesPage(db: DB, p: URLSearchParams): string {
     });
     if (r.works?.length === 1) {
       const itemType = db.prepare("SELECT item_type FROM works WHERE id = ?").pluck().get(r.works[0]) as string | null;
-      add = `<p class="sub"><a href="/admin/capture?work=${r.works[0]}">Add a quote</a> to this ${workLabel(itemType)}.</p>`;
+      add = waitingPanel(waiting, r.works[0]) + `<p class="sub"><a href="/admin/capture?work=${r.works[0]}">Add a quote</a> to this ${workLabel(itemType)}.</p>`;
     }
     body = r.quotes.map((q) => quoteCard(q, publicChoice(db, q.id))).join("") + pager("/admin/quotes", { ...params, offset: undefined }, r.total, r.offset, r.limit);
   } catch (error) {
@@ -882,9 +898,9 @@ export async function saveCaptureForm(writer: DB, form: URLSearchParams, editor:
 }
 
 /** The HTML for an /admin path, or null when there is no such page. */
-export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = []): string | null {
-  if (path === "/admin" || path === "/admin/") return overviewPage(db);
-  if (path === "/admin/quotes") return quotesPage(db, params);
+export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null): string | null {
+  if (path === "/admin" || path === "/admin/") return overviewPage(db, waiting);
+  if (path === "/admin/quotes") return quotesPage(db, params, waiting);
   if (path === "/admin/capture") return capturePage(db, params, undefined, undefined, sets);
   let m = /^\/admin\/quotes\/(\d+)$/.exec(path);
   if (m) return quotePage(db, Number(m[1]));

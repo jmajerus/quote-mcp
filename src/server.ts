@@ -22,6 +22,7 @@ import { isSitePath, renderSite } from "./site.js";
 import { VERSION, createServer } from "./mcp.js";
 import { ToolError, overview } from "./queries.js";
 import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transcribeAudio } from "./dictate.js";
+import { waitingForQuotes } from "./holdings-worklist.js";
 import { adminRedirect, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion } from "./web.js";
 
 /**
@@ -49,6 +50,8 @@ export interface ServeOptions {
   snapshot?: () => Promise<Published | null>;
   /** The drain that keeps the snapshot's replica in D1 in step (src/drain.ts), for /health. */
   replica?: () => DrainStatus;
+  /** holdings-mcp, whose worklist items waiting for quote-mcp the admin pages show (src/holdings-worklist.ts); without it, none are. */
+  holdings?: { baseUrl: string };
   /** The subscriber that follows terminology-mcp's human-work scheme (src/terminology.ts), for /health. */
   terms?: () => TermSyncStatus;
   /** add_quote's writer and corpus-mcp; without it the MCP server is read-only. */
@@ -239,6 +242,14 @@ async function adminPost(req: http.IncomingMessage, res: http.ServerResponse, pa
   sendHtml(res, saveAcceptedWord(capture.writer(), path, form, editor) ?? savePromotion(capture.writer(), path, form, editor) ?? saveAdminEdit(capture.writer(), path, form, editor, sets));
 }
 
+/** holdings-mcp's address for a browser: this request's host with quote-mcp's name changed to holdings-mcp's, else the LAN base. */
+function holdingsFor(req: http.IncomingMessage, lan: string): string {
+  const host = String(req.headers.host ?? "");
+  if (!/^quote-mcp[.:]/.test(host)) return lan;
+  const scheme = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim() || "http";
+  return `${scheme}://${host.replace(/^quote-mcp/, "holdings-mcp")}`;
+}
+
 export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
   const access = options.access ?? requestAccessConfig(process.env, ["quote-mcp", "quote-mcp.localdomain"]);
   const onRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -298,9 +309,27 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
           res.writeHead(303, { location: jump }).end();
           return;
         }
+        if (url.pathname === "/admin/holdings-worklist") {
+          // Items are dismissed on holdings-mcp's worklist: on this request's host with holdings-mcp's name, else its LAN address.
+          const base = options.holdings ? holdingsFor(req, options.holdings.baseUrl) : null;
+          if (!base) res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("holdings-mcp isn't set up here (HOLDINGS_BASE).");
+          else res.writeHead(302, { location: `${base}/worklist?owner=quote-mcp` }).end();
+          return;
+        }
+        if (url.pathname === "/admin/waiting") {
+          // The same items as JSON; ?work=<id> keeps that work's.
+          const waiting = options.holdings ? await waitingForQuotes(db, options.holdings.baseUrl) : { items: [], off: true };
+          const work = Number(url.searchParams.get("work"));
+          const body = url.searchParams.has("work") ? { ...waiting, items: waiting.items.filter((i) => i.work?.id === work) } : waiting;
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(body));
+          return;
+        }
+        // The home and a work's quotes show what holdings-mcp has waiting for quote-mcp.
+        const waits = options.holdings && (url.pathname === "/admin" || url.pathname === "/admin/" || (url.pathname === "/admin/quotes" && url.searchParams.get("work")));
+        const waiting = waits ? await waitingForQuotes(db, options.holdings!.baseUrl) : null;
         let html: string | null;
         try {
-          html = renderAdmin(db, url.pathname, url.searchParams, options.sets);
+          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting);
         } catch (error) {
           if (!(error instanceof ToolError)) throw error;
           res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(error.message);
