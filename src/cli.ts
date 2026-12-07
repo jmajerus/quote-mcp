@@ -155,16 +155,21 @@ async function importCommand() {
   }
   const papers = papersConfig();
   if (papers) {
+    const client = papersClient(papers);
+    // The items feed apart from the anchors, as corpus-mcp's books feed is: one failing doesn't hold up the other.
     try {
-      const client = papersClient(papers);
       const p = await refreshPaperItems(db, client);
       if (!p.unchanged) console.log(`Papers with a PDF in papers-mcp: ${p.items}.`);
+    } catch (error) {
+      say(`papers-mcp's items not refreshed: ${(error as Error).message}\n`);
+    }
+    try {
       const a = await retryAnchors(db, client);
       if (a.tried) console.log(`Anchors posted again to papers-mcp: ${a.stored} of ${a.tried}.`);
       const f = await followAnchors(db, client);
       if (f.read) console.log(`Anchor changes from papers-mcp: ${f.read} (changes ${f.from}–${f.to}); ${f.lost} no longer found, ${f.found} found again, ${f.updated} anchors updated, ${f.relabelled} pages relabelled.`);
     } catch (error) {
-      say(`papers-mcp not followed: ${(error as Error).message}\n`);
+      say(`papers-mcp's anchors not followed: ${(error as Error).message}\n`);
     }
   }
   const publish = snapshotOptions();

@@ -173,7 +173,7 @@ describe("delete_quote", () => {
   it("deletes an agent's quote, dropping its anchor first, and keeps it in history", async () => {
     const work = db.prepare("SELECT work_id FROM quotes LIMIT 1").pluck().get() as number;
     const id = db.prepare(`INSERT INTO quotes (kind, work_id, text, text_key, status, created_at, updated_at) VALUES ('quote', ?, 'Saved by an agent', 'savedbyanagent', 'verified', 'x', 'x') RETURNING id`).pluck().get(work) as number;
-    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('agent', 'r1', ?, '{}', 'x')").run(id);
+    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('agent', 'r1', ?, ?, 'x')").run(id, JSON.stringify({ anchor: { calibre_uuid: "u1", text: "Saved by an agent" } }));
     db.prepare("INSERT INTO quotes_fts (rowid, text, comment, tags) VALUES (?, 'Saved by an agent', '', '')").run(id);
     const dropped: number[] = [];
     expect(await deleteQuote(db, corpus(dropped), id, "a test quote", "agent")).toEqual({ deleted: id, anchor_dropped: true });
@@ -184,6 +184,15 @@ describe("delete_quote", () => {
     const h = db.prepare("SELECT before, reason FROM history WHERE quote_id = ? AND kind = 'deleted'").get(id) as { before: string; reason: string };
     expect(JSON.parse(h.before)).toMatchObject({ id, text: "Saved by an agent" });
     expect(h.reason).toBe("a test quote");
+  });
+
+  it("asks no service to drop an anchor a transcribed quote never had", async () => {
+    const work = db.prepare("SELECT work_id FROM quotes LIMIT 1").pluck().get() as number;
+    const id = db.prepare(`INSERT INTO quotes (kind, work_id, text, text_key, status, created_at, updated_at) VALUES ('quote', ?, 'Typed by an agent', 'typedbyanagent', 'transcribed', 'x', 'x') RETURNING id`).pluck().get(work) as number;
+    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('agent', 't1', ?, ?, 'x')").run(id, JSON.stringify({ request: {} }));
+    const dropped: number[] = [];
+    expect(await deleteQuote(db, corpus(dropped), id, "no anchor", "agent", corpus(dropped))).toEqual({ deleted: id, anchor_dropped: false });
+    expect(dropped).toEqual([]);
   });
 
   it("never gives a deleted quote's id to a new one", async () => {
@@ -202,7 +211,7 @@ describe("delete_quote", () => {
   it("keeps a quote an import reached while its anchor was being dropped, flagged for the anchor to go back", async () => {
     const work = db.prepare("SELECT work_id FROM quotes LIMIT 1").pluck().get() as number;
     const id = db.prepare(`INSERT INTO quotes (kind, work_id, text, text_key, status, created_at, updated_at) VALUES ('quote', ?, 'Raced', 'raced', 'verified', 'x', 'x') RETURNING id`).pluck().get(work) as number;
-    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('agent', 'race', ?, '{}', 'x')").run(id);
+    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('agent', 'race', ?, ?, 'x')").run(id, JSON.stringify({ book: { calibre_uuid: "u1" } }));
     const racing = { dropAnchor: async () => void db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('zotero', 'users/1:N1', ?, '', 'x')").run(id) } as unknown as CorpusClient;
     await expect(deleteQuote(db, racing, id, "racing", "agent")).rejects.toThrow(/came from zotero users\/1:N1/);
     expect(getQuote(db, id).flags).toContain("anchor_missing");

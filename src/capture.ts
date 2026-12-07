@@ -536,10 +536,21 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
 }
 
-/** The Calibre book a saved quote was checked against, and its position there (both names), for add_quote's answer. */
-function sourceOf(db: DB, id: number): { book: Record<string, unknown> | null; position?: NonNullable<ReturnType<typeof calibreSource>>["position"] } {
+/**
+ * The Calibre book a saved quote was checked against, and its position there (both names), for add_quote's answer; for
+ * a paper, the Zotero item papers-mcp checked it against, and its position, with book null, as a fresh save answers.
+ */
+function sourceOf(db: DB, id: number): { book: Record<string, unknown> | null; item?: ItemRef; position?: NonNullable<ReturnType<typeof calibreSource>>["position"] } {
   const s = calibreSource(db, id);
-  return { book: s?.book ?? null, ...(s?.position ? { position: s.position } : {}) };
+  if (s) return { book: s.book, ...(s.position ? { position: s.position } : {}) };
+  const raw = db.prepare(`SELECT raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus') AND json_extract(raw, '$.item') IS NOT NULL
+    ORDER BY imported_at LIMIT 1`).pluck().get(id) as string | undefined;
+  if (!raw) return { book: null };
+  const r = JSON.parse(raw) as { item: ItemRef; position?: { section: string | null; page_label: string | null; file_page?: number | null } };
+  const a = currentAnchor(db, id);
+  const position = r.position ? { section: a?.section !== undefined ? a.section : r.position.section, page_label: r.position.page_label,
+    file_page: typeof a?.start_page === "number" ? a.start_page + 1 : (r.position.file_page ?? null) } : null;
+  return { book: null, item: r.item, ...(position ? { position } : {}) };
 }
 
 /** The quote this request id, or these words for this work, already saved, as add_quote returns it. */
@@ -555,8 +566,8 @@ function alreadySaved(db: DB, origin: string, requestId: string, work?: number, 
 const hintOf = (args: AddQuoteArgs | undefined) => (args ? (args.file_page ?? (args.page_label?.trim() ? undefined : pageOf(args.page))) : undefined);
 
 async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: CorpusClient | null, spoken = false): Promise<Plan> {
-  const transcribed = (work: number, note: string, book: Book | null = null): Plan =>
-    ({ status: "transcribed", work, text, locatorKind: "page", locator: pages.label?.trim() || null, section: null, position: null, anchor: null, book, exact: true,
+  const transcribed = (work: number, note: string, book: Book | null = null, item?: ItemRef): Plan =>
+    ({ status: "transcribed", work, text, locatorKind: "page", locator: pages.label?.trim() || null, section: null, position: null, anchor: null, book, exact: true, ...(item ? { item } : {}),
       note: pages.checkFile ? `${note} file_page wasn't used: it's a place in a Calibre book's file, and the words weren't checked against one.` : note });
   // Spoken on the capture page: the words are what was heard, corrected by the person, not a passage to prove against a file.
   if (spoken) {
@@ -581,7 +592,8 @@ async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: 
     if (error.code === "no-text") {
       // papers-mcp names the item, which is the target's own; corpus-mcp names the book, which may place the work.
       const book = papers ? undefined : (error.body?.book as Book | undefined);
-      return transcribed(book ? bookWork(db, book) : t.work!(), `Saved transcribed: ${noun} has no usable text to check the words against.`, book ?? null);
+      return transcribed(book ? bookWork(db, book) : t.work!(), `Saved transcribed: ${noun} has no usable text to check the words against.`, book ?? null,
+        papers ? (error.body?.item as ItemRef | undefined) : undefined);
     }
     if (error.code === "ambiguous") {
       const books = (error.body?.books as (Book | ItemRef)[] | undefined) ?? [];
@@ -590,12 +602,14 @@ async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: 
     }
     throw new ToolError(`${error.message}. Nothing was saved; try again.`, { error: "corpus-unavailable" });
   }
+  // A paper's errors name its Zotero item, as papers-mcp did; a book's, its Calibre book.
+  const source = papers ? { item: (v as unknown as { item: ItemRef }).item } : { book: v.book };
   if (!v.match) {
     throw new ToolError(`Not found in ${v.book.title} (${v.book.book_id}). Nothing was saved. The closest passages: ${JSON.stringify(v.closest)}`,
-      { error: "no-match", message: `Not found in ${v.book.title} (${v.book.book_id}). Nothing was saved.`, closest: v.closest, book: v.book });
+      { error: "no-match", message: `Not found in ${v.book.title} (${v.book.book_id}). Nothing was saved.`, closest: v.closest, ...source });
   }
   const files = filePages(v.anchor);
-  checkPages(pages, v, files);
+  checkPages(pages, v, files, name, source);
   // The work comes from the book corpus-mcp matched, unless the caller named it and the book isn't in Zotero; a paper's is its item's.
   const work = v.book.zotero ? bookWork(db, v.book) : t.work ? t.work() : calibreWork(db, v.book);
   const item = papers ? (v as unknown as { item: ItemRef }).item : undefined;
@@ -611,7 +625,8 @@ async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: 
  * Refuses a passage found somewhere other than the file_page or page_label given (by those names; the deprecated
  * page isn't checked), naming both, so a citation can't take a page the passage isn't on.
  */
-function checkPages(pages: Pages, v: Extract<Verified, { match: true }>, files: { start: number; end: number } | null): void {
+function checkPages(pages: Pages, v: Extract<Verified, { match: true }>, files: { start: number; end: number } | null, name = "corpus-mcp",
+  source: Record<string, unknown> = { book: v.book }): void {
   const endLabel = typeof v.anchor.end_page_label === "string" ? v.anchor.end_page_label : null;
   const labelOk = !pages.checkLabel || (v.page_label !== null && sameLabel(pages.label!, v.page_label, endLabel));
   // An anchor that doesn't say its file pages can't confirm the file_page given, so it's refused too.
@@ -621,9 +636,9 @@ function checkPages(pages: Pages, v: Extract<Verified, { match: true }>, files: 
   const given = [pages.checkFile ? `file_page ${pages.hint}` : null, pages.checkLabel ? `page_label ${JSON.stringify(pages.label)}` : null].filter(Boolean).join(" and ");
   const foundLabel = v.page_label ? `page_label ${JSON.stringify(span(v.page_label, endLabel ?? v.page_label))}` : "no page_label (an EPUB or MOBI has no printed pages: it's cited by chapter, so leave page_label out)";
   const found = `${files ? `file_page ${span(files.start, files.end)}` : "an unknown file_page"} and ${foundLabel}`;
-  throw new ToolError(`corpus-mcp found the passage in ${v.book.title} (${v.book.book_id}) at ${found}, but ${given} was given. Nothing was saved. file_page is the position in the book's file (read_book's page); page_label is the number printed on the page, the one to cite. Pass the right one, or leave it out.`,
+  throw new ToolError(`${name} found the passage in ${v.book.title} (${v.book.book_id}) at ${found}, but ${given} was given. Nothing was saved. file_page is the position in the book's file (read_book's page); page_label is the number printed on the page, the one to cite. Pass the right one, or leave it out.`,
     { error: "page-mismatch", given: { ...(pages.checkFile ? { file_page: pages.hint } : {}), ...(pages.checkLabel ? { page_label: pages.label } : {}) },
-      found: { file_page: files?.start ?? null, page_label: v.page_label, section: v.section }, book: v.book });
+      found: { file_page: files?.start ?? null, page_label: v.page_label, section: v.section }, ...source });
 }
 
 /**

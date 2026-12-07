@@ -466,8 +466,12 @@ export async function deleteQuote(db: DB, corpusMcp: CorpusClient | null, id: nu
     new ToolError(`Quote ${id} came from ${from.join(", ")}, which the import reads again; delete it there (or change its tags and comment here) instead.`);
   const q = getQuote(db, id);
   if (imported(id).length) throw refuse(imported(id));
-  const anchored = Boolean(db.prepare("SELECT 1 FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')").get(id));
-  const paper = isPaperAnchor(currentAnchor(db, id));
+  // Only a quote with an anchor has one to drop, at the service its anchor names. One checked against a Calibre book
+  // whose origin kept no copy of the anchor is corpus-mcp's; a transcribed quote asks neither service.
+  const anchor = currentAnchor(db, id);
+  const anchored = anchor !== null || db.prepare(`SELECT 1 FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
+    AND json_extract(raw, '$.book') IS NOT NULL`).get(id) !== undefined;
+  const paper = isPaperAnchor(anchor);
   const corpus = paper ? papers : corpusMcp;
   if (corpus && anchored) await corpus.dropAnchor(id);
   // Checked again once corpus-mcp has answered: an import or an edit may have reached the quote meanwhile. Then it
@@ -491,5 +495,5 @@ export async function deleteQuote(db: DB, corpusMcp: CorpusClient | null, id: nu
     }
     throw kept === "changed" ? new ToolError(`Quote ${id} changed while it was being deleted, so it was kept; look at it again before deleting it.`) : refuse(kept);
   }
-  return { deleted: id, anchor_dropped: Boolean(corpus && anchored), ...(corpus ? {} : { warning: `${paper ? "papers-mcp is off here (PAPERS_BASE)" : "corpus-mcp is off here (CORPUS_BASE)"}, so any anchor it keeps for this quote wasn't dropped.` }) };
+  return { deleted: id, anchor_dropped: Boolean(corpus && anchored), ...(corpus || !anchored ? {} : { warning: `${paper ? "papers-mcp is off here (PAPERS_BASE)" : "corpus-mcp is off here (CORPUS_BASE)"}, so any anchor it keeps for this quote wasn't dropped.` }) };
 }

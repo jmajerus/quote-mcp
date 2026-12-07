@@ -22,6 +22,7 @@ class FakePapers {
   anchorErrors: number[] = [];
   changes: AnchorChange[] = [];
   requests: string[] = [];
+  noText = false;
 
   anchor(text: string, label = "348") {
     const at = TEXT.indexOf(text);
@@ -40,6 +41,7 @@ class FakePapers {
     if (url.pathname === "/api/verify") {
       this.verified.push(body!);
       if (body!.item !== `zotero:${PRIMARY}/${KEY}`) return json(404, { error: "no-item" });
+      if (this.noText) return json(404, { error: "no-text", item });
       const words = String(body!.text).replace(/\bThe\b/g, "Te").replace(/different/g, "diferent").replace(/after/g, "afer");
       if (!TEXT.includes(words)) return json(200, { match: false, closest: [{ attachment: "PDF12345", file_page: 2, page_label: "348", section: "Discussion", locator: "p. 348", snippet: TEXT }], item });
       return json(200, { match: true, exact: true, text: body!.text, locator: "p. 348", file_page: 2, end_file_page: 2, page_label: "348", end_page_label: "348", section: "Discussion",
@@ -158,6 +160,25 @@ describe("add_quote for a paper", () => {
     expect(await deleteQuote(db, idleCorpus(asked), id, "a test paper quote", "agent", papers())).toEqual({ deleted: id, anchor_dropped: true });
     expect(fake.anchors.has(id)).toBe(false);
     expect(asked).toEqual([]);
+  });
+
+  it("answers a retry with the item, keeps the item for a paper with no text, and names the item, not a book, in errors", async () => {
+    const args = { work: `zotero:${PRIMARY}/${KEY}`, text: "The effect was different after all", request_id: "same" };
+    await addQuote(db, args, options());
+    expect(await addQuote(db, args, options())).toMatchObject({ saved: false, book: null, item: { library: PRIMARY, key: KEY }, position: { page_label: "348", file_page: 2 } });
+
+    const failure = (p: Promise<unknown>) => p.then(() => undefined, (e: { data?: Record<string, unknown> }) => e.data);
+    const noMatch = await failure(addQuote(db, { work: `zotero:${PRIMARY}/${KEY}`, text: "Words the paper hasn't" }, options()));
+    expect(noMatch).toMatchObject({ error: "no-match", item: { library: PRIMARY, key: KEY } });
+    expect(noMatch).not.toHaveProperty("book");
+    const mismatch = await failure(addQuote(db, { work: `zotero:${PRIMARY}/${KEY}`, text: "and it lasted", page_label: "12" }, options()));
+    expect(mismatch).toMatchObject({ error: "page-mismatch", item: { key: KEY } });
+    expect(mismatch).not.toHaveProperty("book");
+
+    fake.noText = true;
+    const r = await addQuote(db, { work: `zotero:${PRIMARY}/${KEY}`, text: "Typed from the printout." }, options());
+    expect(r).toMatchObject({ saved: true, status: "transcribed", item: { library: PRIMARY, key: KEY }, warnings: [expect.stringMatching(/the paper's PDF has no usable text/)] });
+    expect(paperQuotes(db, PRIMARY, KEY).quotes.map((q) => q.text)).toContain("Typed from the printout.");
   });
 
   it("verifies a stale anchor again by its item", async () => {

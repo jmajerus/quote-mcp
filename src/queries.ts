@@ -480,7 +480,12 @@ export function citeQuote(db: DB, id: number) {
   if (q.kind === "note") warnings.push("This is a note (your own words), not a quote: there's no quoted text to cite, only the work and the place.");
   else if (!q.locator) warnings.push("The quote has no page or location.");
   if (q.status === "unparsed") warnings.push("This quote hasn't been split from its note yet; check its text before using it.");
-  if (q.flags.includes("anchor_lost")) warnings.push("The Calibre book's file has changed and corpus-mcp no longer finds these words in it. The quote was checked when saved; check it against the current edition before quoting.");
+  if (q.flags.includes("anchor_lost")) {
+    // A paper's anchor names its Zotero item (papers-mcp); any other is a Calibre book's (corpus-mcp).
+    warnings.push(currentAnchor(db, id)?.zotero
+      ? "The paper's PDF has changed and papers-mcp no longer finds these words in it. The quote was checked when saved; check it against the current PDF before quoting."
+      : "The Calibre book's file has changed and corpus-mcp no longer finds these words in it. The quote was checked when saved; check it against the current edition before quoting.");
+  }
   if (q.flags.includes("ocr_suspect")) warnings.push("Some words may be OCR errors; check them against the book (see suspect_words in get_quote).");
   const kindle = q.locator?.startsWith("Kindle");
   const chapter = q.locator?.startsWith("chap. ");
