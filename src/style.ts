@@ -52,6 +52,12 @@ form.edit input, form.edit textarea, form.edit select { font: inherit; width: 10
 form.edit textarea { min-height: 7em; resize: vertical; }
 form.edit textarea[readonly] { background: transparent; color: var(--muted); }
 form.edit .actions { margin-top: 16px; display: flex; gap: 12px; align-items: center; }
+.waiting { border-left: 4px solid var(--warn); margin: 0 0 14px; }
+.waiting h2 { margin-top: 0; font-size: 1.05rem; }
+.waiting ul { margin: 6px 0; padding-left: 18px; }
+.waiting li { margin: 6px 0; }
+.waiting .what { font-weight: 600; }
+.waiting .do { display: block; color: var(--muted); font-size: 0.9rem; }
 .error { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 8px 12px; }
 button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--surface); cursor: pointer; }
 .result { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }

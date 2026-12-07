@@ -10,6 +10,14 @@ Cloudflare Access. They're never part of the public site.
 `/admin`: a search box (words, or a quote's number, as on [Quotes](#quotes)), counts of quotes, notes,
 works, and concepts, when the store was last imported, and the worklists with how many each holds.
 
+**Waiting for quote-mcp.** When holdings-mcp's checks have items that need a person here, a panel above the
+counts lists them: what's wrong, the work (linked to its quotes), and what to do, such as restoring a trashed
+Zotero item or running `quote-mcp rematch` to match the work to another item. A work's quotes
+(`/admin/quotes?work=<id>`) show its own items at the top. Items are dismissed on holdings-mcp's worklist, which
+the panel links to (`/admin/holdings-worklist`). The panel is hidden when nothing waits; if holdings-mcp can't be
+read, one line says so and the rest of the page is unchanged. holdings-mcp is read at most once a minute
+(`HOLDINGS_BASE`). The same items are JSON at `/admin/waiting`, and `?work=<id>` keeps one work's.
+
 ## Quotes
 
 `/admin/quotes`: search over quotes and notes, with the same filters as `search_quotes` (see
