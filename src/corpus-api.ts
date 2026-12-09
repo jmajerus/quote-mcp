@@ -3,6 +3,7 @@ import { addQuote, type AddQuoteArgs } from "./capture.js";
 import { ToolError } from "./common.js";
 import type { DB } from "./db.js";
 import type { Capture } from "./mcp.js";
+import { visible } from "./public.js";
 import type { Published } from "./published.js";
 import { locatorText } from "./queries.js";
 import { HELD_SQL, type Held } from "./selection.js";
@@ -42,8 +43,9 @@ import { HELD_SQL, type Held } from "./selection.js";
  *        site is the public snapshot's level: "quotes" (words shown), "catalogue" (works listed, no words), or "none"
  *        (no site, or no snapshot built yet); site_built_at is when the snapshot was built, or null. shown is whether
  *        the quote is in that snapshot, so it holds as of site_built_at. held is why the store holds it back now
- *        (src/selection.ts: tagged, agent, fragment, unchecked), or null; a shown quote with a held reason, or an
- *        unshown one with none, changes at the next rebuild. An id with no quote here is left out of quotes.
+ *        (src/selection.ts: tagged, agent, fragment, unchecked; or note, a note while the site doesn't share notes,
+ *        and unparsed, a quote the import couldn't read), or null; a shown quote with a held reason, or an unshown
+ *        one with none, changes at the next rebuild. An id with no quote here is left out of quotes.
  *
  * GET /api/papers/quotes gives the same { shown, held } as public on each quote.
  */
@@ -95,12 +97,21 @@ function readerQuotes(db: DB, where: string, params: Record<string, string>) {
 }
 
 /** A quote's public status: in the built snapshot or not, and what holds it back in the store now. */
-export interface PublicStatus { quote_id: number; shown: boolean; held: Held | null }
+export interface PublicStatus { quote_id: number; shown: boolean; held: StatusHeld | null }
+
+/**
+ * Why a record is held back: src/selection.ts's reasons, or one the site's rules give whatever a person does (src/public.ts):
+ * "note", a note while the site doesn't share notes, and "unparsed", a quote the import couldn't read.
+ */
+export type StatusHeld = Held | "note" | "unparsed";
 
 /** The public status of the quotes `ids` names that exist here, in one query to the store and one to the snapshot. */
 export async function publicStatus(db: DB, ids: number[], snapshot: Published | null) {
   const json = JSON.stringify([...new Set(ids)]);
-  const rows = db.prepare(`SELECT q.id, ${HELD_SQL} AS held FROM json_each(?) j JOIN quotes q ON q.id = j.value ORDER BY q.id`).all(json) as { id: number; held: Held | null }[];
+  // The snapshot's own rules, so a null held means the next build shows it.
+  const rules = visible({ level: snapshot?.level ?? "catalogue", notes: snapshot?.notes ?? false });
+  const rows = db.prepare(`SELECT q.id, COALESCE(${HELD_SQL}, CASE WHEN NOT ${rules} THEN (CASE q.kind WHEN 'note' THEN 'note' ELSE 'unparsed' END) END) AS held
+    FROM json_each(?) j JOIN quotes q ON q.id = j.value ORDER BY q.id`).all(json) as { id: number; held: StatusHeld | null }[];
   const inSnapshot = new Set(snapshot && rows.length
     ? (await snapshot.store.all<{ id: number }>("SELECT r.id FROM json_each(?) j JOIN records r ON r.id = j.value WHERE r.kind = 'quote'", [json])).map((r) => r.id)
     : []);

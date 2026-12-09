@@ -68,6 +68,23 @@ describe("/api/papers/public", () => {
     }
   });
 
+  it("gives a reason for a note the site doesn't share and a quote the import couldn't read, so null means the next build shows it", async () => {
+    const note = addQuote("A thought of my own.", false);
+    db.prepare("UPDATE quotes SET kind = 'note', comment = text WHERE id = ?").run(note);
+    const unparsed = addQuote("Garbled", false);
+    db.prepare("UPDATE quotes SET status = 'unparsed' WHERE id = ?").run(unparsed);
+    const file = path.join(dir, `public-${n++}.db`);
+    build(file);
+    const s = await serve(file);
+    try {
+      expect((await (await s.post({ ids: [note, unparsed] })).json())).toMatchObject({
+        quotes: [{ quote_id: note, shown: false, held: "note" }, { quote_id: unparsed, shown: false, held: "unparsed" }],
+      });
+    } finally {
+      await s.close();
+    }
+  });
+
   it("answers site none with no snapshot, and refuses a body that isn't a list of quote numbers", async () => {
     const person = addQuote("Collaboration is a practice.", false);
     const s = await serve(path.join(dir, "never-built.db"));
