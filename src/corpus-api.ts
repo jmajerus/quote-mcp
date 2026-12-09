@@ -47,7 +47,8 @@ import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
  *        and unparsed, a quote the import couldn't read), or null; a shown quote with a held reason, or an unshown
  *        one with none, changes at the next rebuild. promoted is whether a person promoted it (src/selection.ts), now. An id with no quote here is left out of quotes.
  *
- * GET /api/papers/quotes gives the same { shown, held, promoted } as public on each quote.
+ * GET /api/corpus/quotes and GET /api/papers/quotes give the same { shown, held, promoted } as public on each quote,
+ * and public_site and public_site_built_at (site and site_built_at above) beside quotes.
  */
 
 const MAX_BODY = 64 * 1024;
@@ -119,6 +120,16 @@ export async function publicStatus(db: DB, ids: number[], snapshot: Published | 
   return {
     site: snapshot?.level ?? "none", site_built_at: snapshot?.builtAt || null,
     quotes: rows.map((r): PublicStatus => ({ quote_id: r.id, shown: inSnapshot.has(r.id), held: r.held, promoted: r.promoted === 1 })),
+  };
+}
+
+/** A reader's quote list with the public site's level and build time beside quotes, and each quote's public status. */
+async function withPublic<T extends { quotes: { id: number }[] }>(db: DB, answer: T, snapshot: (() => Promise<Published | null>) | undefined) {
+  const status = await publicStatus(db, answer.quotes.map((q) => q.id), (await snapshot?.()) ?? null);
+  const by = new Map(status.quotes.map((s) => [s.quote_id, s]));
+  return {
+    ...answer, public_site: status.site, public_site_built_at: status.site_built_at,
+    quotes: answer.quotes.map((q) => ({ ...q, public: { shown: by.get(q.id)?.shown ?? false, held: by.get(q.id)?.held ?? null, promoted: by.get(q.id)?.promoted ?? false } })),
   };
 }
 
@@ -203,14 +214,12 @@ export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, r
     if (req.method === "GET" && reader === "papers") {
       const m = /^(?:zotero:)?((?:users|groups)\/\d+)\/([A-Z0-9]{8})$/i.exec(url.searchParams.get("item")?.trim() ?? "");
       if (!m) return send(res, 400, { error: "bad-request", message: "Send ?item=zotero:<library>/<key>, such as zotero:users/1/ABCD2345." });
-      const answer = paperQuotes(db, m[1], m[2].toUpperCase());
-      const status = new Map((await publicStatus(db, answer.quotes.map((q) => q.id), (await snapshot?.()) ?? null)).quotes.map((s) => [s.quote_id, s]));
-      return send(res, 200, { ...answer, quotes: answer.quotes.map((q) => ({ ...q, public: { shown: status.get(q.id)?.shown ?? false, held: status.get(q.id)?.held ?? null, promoted: status.get(q.id)?.promoted ?? false } })) });
+      return send(res, 200, await withPublic(db, paperQuotes(db, m[1], m[2].toUpperCase()), snapshot));
     }
     if (req.method === "GET") {
       const book = url.searchParams.get("book")?.trim();
       if (!book) return send(res, 400, { error: "bad-request", message: "Send ?book=<calibre_uuid or book_id>." });
-      return send(res, 200, bookQuotes(db, book));
+      return send(res, 200, await withPublic(db, bookQuotes(db, book), snapshot));
     }
     if (req.method !== "POST") {
       res.writeHead(405, { allow: "GET, POST", "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Method not allowed." }));

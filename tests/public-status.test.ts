@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { handlePublicStatus } from "../src/corpus-api.js";
+import { handleCorpusQuotes, handlePublicStatus } from "../src/corpus-api.js";
 import type { DB } from "../src/db.js";
 import { readIntro } from "../src/intro.js";
 import { stamp } from "../src/provenance.js";
@@ -113,6 +113,26 @@ describe("/api/papers/public", () => {
       expect(answer.quotes.map((q) => q.quote_id)).toEqual(all);
     } finally {
       await s.close();
+    }
+  });
+});
+
+describe("/api/corpus/quotes", () => {
+  it("gives the public site's level and build time beside a book's quotes, and each quote's public status", async () => {
+    const person = addQuote("Collaboration is a practice.", false);
+    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('corpus', 'r1', ?, ?, '2026-12-09T00:00:00.000Z')")
+      .run(person, JSON.stringify({ book: { calibre_uuid: "uuid-1" } }));
+    const file = path.join(dir, `public-${n++}.db`);
+    build(file);
+    const snapshot = snapshotReader(file);
+    const server = http.createServer((req, res) => void handleCorpusQuotes(db, undefined, req, res, new URL(req.url ?? "/", "http://x"), "corpus", snapshot));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const answer = await (await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/corpus/quotes?book=uuid-1`)).json();
+      expect(answer).toMatchObject({ book: "uuid-1", public_site: "quotes", public_site_built_at: expect.stringMatching(/^\d{4}-/),
+        quotes: [{ id: person, public: { shown: true, held: null, promoted: false } }] });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

@@ -455,7 +455,7 @@ describe("holdings counts", () => {
   });
 
   it("lists no reader quotes for a book with none, and can't save where capture isn't set up", async () => {
-    expect(await (await fetch(`${base}/api/corpus/quotes?book=main:42`)).json()).toEqual({ book: "main:42", quotes: [] });
+    expect(await (await fetch(`${base}/api/corpus/quotes?book=main:42`)).json()).toEqual({ book: "main:42", quotes: [], public_site: "none", public_site_built_at: null });
     expect((await fetch(`${base}/api/corpus/quotes`)).status).toBe(400);
     const post = await fetch(`${base}/api/corpus/quotes`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(post.status).toBe(503);
