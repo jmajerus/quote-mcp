@@ -327,6 +327,26 @@ describe("lengthening a saved quote (add_quote's extends)", () => {
     expect(db.prepare("SELECT COUNT(*) FROM history WHERE kind = 'extended'").pluck().get()).toBe(0);
   });
 
+  it("lengthens a fragment longer than the 120 letters the duplicate check compares", async () => {
+    const opening = "Mobbing is an emotional assault. It begins when an individual becomes the target of disrespectful and harmful behavior at work, from colleagues and managers alike";
+    const long = `${opening} and grows.`;
+    corpus.books.set("main:42", { book: mobbingBook, text: `${long} Then it spreads.` });
+    expect(opening.replace(/[^a-z]/gi, "").length).toBeGreaterThan(120);
+    const id = saved(await addQuote(db, { work: "main:42", text: opening }, options())).id;
+    expect(await addQuote(db, { work: "main:42", text: long, extends: id }, options())).toMatchObject({ saved: true, extended: id, quote: { text: long } });
+  });
+
+  it("refuses when a person promotes the quote while corpus-mcp is checking the words", async () => {
+    const id = await fragment();
+    const verify = corpus.verify.bind(corpus);
+    corpus.verify = async (r) => {
+      promote(db, id, "owner@example.com");
+      return verify(r);
+    };
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: id }, options()), /promoted.*quote \d+ is unchanged/);
+    expect(getQuote(db, id)).toMatchObject({ text: "becomes the target" });
+  });
+
   it("posts only the new anchor when corpus-mcp couldn't take it at once", async () => {
     const id = await fragment();
     corpus.anchorErrors = [0, 1, 2].map(() => new CorpusError(0, "unreachable"));

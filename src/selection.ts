@@ -115,7 +115,7 @@ export const HELD_SQL = `(CASE
  */
 export function refreshSentences(db: DB, o: { all?: boolean } = {}): number {
   const rows = db.prepare(`SELECT q.id, q.text, q.sentence, (SELECT json_extract(o.raw, '$.anchor') FROM quote_origins o WHERE o.quote_id = q.id
-      AND o.kind IN ('agent', 'corpus') AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC LIMIT 1) AS anchor
+      AND o.kind IN ('agent', 'corpus') AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC, o.rowid DESC LIMIT 1) AS anchor
     FROM quotes q WHERE q.kind = 'quote'${o.all ? "" : " AND q.sentence IS NULL"}`).all() as { id: number; text: string; sentence: string | null; anchor: string | null }[];
   const set = db.prepare("UPDATE quotes SET sentence = ? WHERE id = ?");
   let changed = 0;

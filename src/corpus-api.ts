@@ -81,7 +81,7 @@ function readerQuotes(db: DB, where: string, params: Record<string, string>) {
       (SELECT json_group_array(tag) FROM (SELECT tag FROM quote_tags WHERE quote_id = q.id ORDER BY tag)) AS tags
     FROM quote_origins o JOIN quotes q ON q.id = o.quote_id
     WHERE o.kind IN ('agent', 'corpus') AND ${where}
-    ORDER BY q.id, json_extract(o.raw, '$.anchor') IS NULL, o.imported_at DESC`).all(params) as
+    ORDER BY q.id, json_extract(o.raw, '$.anchor') IS NULL, o.imported_at DESC, o.rowid DESC`).all(params) as
     { id: number; kind: string; text: string; comment: string | null; status: string; flags: string; locator_kind: string; locator: string | null; raw: string; tags: string }[];
   const seen = new Set<number>();
   const quotes = [];

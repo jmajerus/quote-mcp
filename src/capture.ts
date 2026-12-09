@@ -536,7 +536,9 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   const t = target(db, args.work, primary);
   // A retry of words already saved returns them without asking corpus-mcp again. corpus-mcp's own quotes are
   // checked anyway: one whose words are already here is taken over (save), which needs the fresh anchor.
-  const same = t.known !== undefined && origin !== "corpus" ? alreadySaved(db, origin, requestId, t.known, text) : undefined;
+  // Not when lengthening: the key is the first 120 letters, which a longer passage can share with the quote it lengthens
+  // (extend compares the whole text itself, after the check).
+  const same = t.known !== undefined && origin !== "corpus" && args.extends === undefined ? alreadySaved(db, origin, requestId, t.known, text) : undefined;
   if (same) return same;
   const spoken = origin === "capture";
   // A Zotero item whose PDF papers-mcp has indexed is checked there; anything else by corpus-mcp.
@@ -740,17 +742,24 @@ interface Extendable { id: number; work: number; text: string; comment: string |
 function extendable(db: DB, id: number, origin: string, reader = false): Extendable {
   if (origin !== ORIGIN || reader) throw new ToolError("Only an agent's add_quote lengthens a saved quote (extends). Nothing was saved.", { error: "bad-request" });
   if (!Number.isInteger(id) || id < 1) throw new ToolError("extends is a quote's number. Nothing was saved.", { error: "bad-request" });
-  const q = db.prepare(`SELECT q.id, q.kind, q.work_id, q.text, q.comment, q.status, q.edited, q.provenance, COALESCE(${PROMOTED}, 0) AS promoted FROM quotes q WHERE q.id = ?`).get(id) as
-    { id: number; kind: string; work_id: number; text: string; comment: string | null; status: string; edited: number; provenance: string | null; promoted: number } | undefined;
-  const refuse = (why: string) => { throw new ToolError(`Quote ${id} ${why}, so add_quote can't lengthen it. Nothing was saved. Save the longer passage without extends, say in its comment which quote it extends, and tell the owner.`, { error: "not-extendable" }); };
+  const q = extendRow(db, id);
   if (!q) throw new ToolError(`There's no quote ${id}. Nothing was saved.`, { error: "bad-request" });
-  if (q.kind !== "quote") refuse("is a note");
-  if (q.status !== "verified") refuse("wasn't checked against its book or paper");
-  if (readProvenance(q.provenance)?.generative !== true) refuse("wasn't saved by an agent");
-  if (q.edited) refuse("was edited by a person");
-  if (q.promoted) refuse("was promoted to the public site by a person");
+  refuseUnlessExtendable(q, "Nothing was saved");
   const anchor = currentAnchor(db, id);
   return { id, work: q.work_id, text: q.text, comment: q.comment, paper: Boolean(anchor?.zotero) };
+}
+
+type ExtendRow = { id: number; kind: string; work_id: number; text: string; comment: string | null; status: string; edited: number; provenance: string | null; promoted: number };
+
+const extendRow = (db: DB, id: number) => db.prepare(`SELECT q.id, q.kind, q.work_id, q.text, q.comment, q.status, q.edited, q.provenance,
+  COALESCE(${PROMOTED}, 0) AS promoted FROM quotes q WHERE q.id = ?`).get(id) as ExtendRow | undefined;
+
+/** Throws not-extendable unless an agent may lengthen the quote; checked before corpus-mcp is asked, and again as it's saved. */
+function refuseUnlessExtendable(q: ExtendRow, outcome: string): void {
+  const why = q.kind !== "quote" ? "is a note" : q.status !== "verified" ? "wasn't checked against its book or paper"
+    : readProvenance(q.provenance)?.generative !== true ? "wasn't saved by an agent" : q.edited ? "was edited by a person"
+    : q.promoted ? "was promoted to the public site by a person" : null;
+  if (why) throw new ToolError(`Quote ${q.id} ${why}, so add_quote can't lengthen it. ${outcome}. Save the longer passage without extends, say in its comment which quote it extends, and tell the owner.`, { error: "not-extendable" });
 }
 
 /** Whether `shorter` is a run of `longer`'s words: found whole, not starting or ending inside a word. Spacing doesn't count. */
@@ -778,11 +787,17 @@ async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, req
   const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
   if (same(plan.text, e.text)) return { saved: false, reason: `Quote ${e.id} already has these words.`, ...sourceOf(db, e.id), quote: getQuote(db, e.id) };
   if (!containsRun(plan.text, e.text)) nothing(`Quote ${e.id}'s words aren't a run of the new text, so it isn't a lengthening of that quote. Save the passage on its own instead.`);
-  const other = db.prepare("SELECT id FROM quotes WHERE work_id = ? AND text_key = ? AND id != ? LIMIT 1").pluck().get(plan.work, quoteKey(plan.text), e.id) as number | undefined;
+  // The key is the first 120 letters: the whole text decides.
+  const other = (db.prepare("SELECT id, text FROM quotes WHERE work_id = ? AND text_key = ? AND id != ?").all(plan.work, quoteKey(plan.text), e.id) as { id: number; text: string }[])
+    .find((q) => same(q.text, plan.text))?.id;
   if (other !== undefined) return { saved: false, reason: `Quote ${other} already has the longer text; cite it instead of quote ${e.id}.`, ...sourceOf(db, other), quote: getQuote(db, other) };
 
   const stamp = now();
   db.transaction(() => {
+    // A person may have edited or promoted it while corpus-mcp was checking the words.
+    const now_ = extendRow(db, e.id);
+    if (!now_) nothing(`Quote ${e.id} was deleted while the new text was being checked.`);
+    refuseUnlessExtendable(now_!, `Nothing was saved; quote ${e.id} is unchanged`);
     const q = db.prepare("SELECT text, comment, flags FROM quotes WHERE id = ?").get(e.id) as { text: string; comment: string | null; flags: string };
     if (q.text !== e.text) nothing(`Quote ${e.id} changed while the new text was being checked.`);
     const kept = (JSON.parse(q.flags) as string[]).filter((f) => f !== "no_locator" && f !== ANCHOR_MISSING && f !== ANCHOR_LOST);
@@ -842,7 +857,7 @@ async function postAnchor(db: DB, corpus: CorpusClient, id: number, anchor: Reco
       // A stale anchor was verified again: keep the one corpus-mcp took, so the sentence check (and a later relabel) reads it.
       if (current !== anchor) {
         const origin = db.prepare(`SELECT rowid, raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
-          AND json_extract(raw, '$.anchor') IS NOT NULL ORDER BY imported_at DESC LIMIT 1`).get(id) as { rowid: number; raw: string } | undefined;
+          AND json_extract(raw, '$.anchor') IS NOT NULL ORDER BY imported_at DESC, rowid DESC LIMIT 1`).get(id) as { rowid: number; raw: string } | undefined;
         if (origin) db.prepare("UPDATE quote_origins SET raw = ? WHERE rowid = ?").run(JSON.stringify({ ...JSON.parse(origin.raw), anchor: current }), origin.rowid);
         refreshSentences(db);
       }
@@ -972,7 +987,7 @@ export async function followAnchors(db: DB, corpus: CorpusClient): Promise<{ rea
       for (const c of page.changes) {
         counts.read++;
         const origin = db.prepare(`SELECT o.rowid, o.raw FROM quote_origins o JOIN quotes q ON q.id = o.quote_id WHERE o.quote_id = ? AND o.kind IN ('agent', 'corpus')
-          AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC LIMIT 1`).get(c.quote_id) as { rowid: number; raw: string } | undefined;
+          AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC, o.rowid DESC LIMIT 1`).get(c.quote_id) as { rowid: number; raw: string } | undefined;
         if (!origin || c.kind === "deleted") continue;
         // A quote whose anchor the other service keeps (a book's, or a paper's) isn't this feed's to change.
         if (!keepsAnchor(corpus, (JSON.parse(origin.raw) as { anchor?: unknown }).anchor)) continue;
@@ -1141,7 +1156,7 @@ export async function fillPageLocators(db: DB, corpus: CorpusClient | null, o: {
   const rows = db.prepare(`SELECT q.id, q.locator, q.edited, o.raw FROM quotes q JOIN quote_origins o ON o.quote_id = q.id
     WHERE o.kind IN ('agent', 'corpus') AND q.status = 'verified' AND q.locator_kind = 'page' AND q.locator IS NOT NULL
       AND json_extract(o.raw, '$.anchor') IS NOT NULL
-    ORDER BY q.id, o.imported_at DESC`).all() as { id: number; locator: string; edited: number; raw: string }[];
+    ORDER BY q.id, o.imported_at DESC, o.rowid DESC`).all() as { id: number; locator: string; edited: number; raw: string }[];
   const fixes: PageFix[] = [];
   const seen = new Set<number>();
   for (const r of rows) {
