@@ -3,7 +3,9 @@ import { addQuote, type AddQuoteArgs } from "./capture.js";
 import { ToolError } from "./common.js";
 import type { DB } from "./db.js";
 import type { Capture } from "./mcp.js";
+import type { Published } from "./published.js";
 import { locatorText } from "./queries.js";
+import { HELD_SQL, type Held } from "./selection.js";
 
 /**
  * Routes for corpus-mcp's book reader, on the LAN only (docs/dev-briefs/holdings-and-quotes.md; corpus-mcp's
@@ -32,9 +34,24 @@ import { locatorText } from "./queries.js";
  *        item. It's checked by papers-mcp whatever the copy of its items feed says (a PDF indexed since the last
  *        import), and papers-mcp is named in the quote's history. 400 when the work isn't a Zotero item; 503
  *        { error: "papers-off" } when papers-mcp is off here.
+ *
+ * Whether the public site shows each quote, for papers-mcp's admin Quotes page (every anchored quote at once):
+ *
+ *   POST /api/papers/public  { ids: [917, 912, …] }    (GET /api/papers/public?ids=917,912 for a short list)
+ *        → { site, site_built_at, quotes: [{ quote_id, shown, held }] }
+ *        site is the public snapshot's level: "quotes" (words shown), "catalogue" (works listed, no words), or "none"
+ *        (no site, or no snapshot built yet); site_built_at is when the snapshot was built, or null. shown is whether
+ *        the quote is in that snapshot, so it holds as of site_built_at. held is why the store holds it back now
+ *        (src/selection.ts: tagged, agent, fragment, unchecked), or null; a shown quote with a held reason, or an
+ *        unshown one with none, changes at the next rebuild. An id with no quote here is left out of quotes.
+ *
+ * GET /api/papers/quotes gives the same { shown, held } as public on each quote.
  */
 
 const MAX_BODY = 64 * 1024;
+/** The ids a public-status request may name: room for every anchored quote, many times today's thousand. */
+const MAX_IDS = 50_000;
+const MAX_IDS_BODY = 1024 * 1024;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -77,12 +94,56 @@ function readerQuotes(db: DB, where: string, params: Record<string, string>) {
   return quotes;
 }
 
-async function readJson(req: http.IncomingMessage): Promise<unknown> {
+/** A quote's public status: in the built snapshot or not, and what holds it back in the store now. */
+export interface PublicStatus { quote_id: number; shown: boolean; held: Held | null }
+
+/** The public status of the quotes `ids` names that exist here, in one query to the store and one to the snapshot. */
+export async function publicStatus(db: DB, ids: number[], snapshot: Published | null) {
+  const json = JSON.stringify([...new Set(ids)]);
+  const rows = db.prepare(`SELECT q.id, ${HELD_SQL} AS held FROM json_each(?) j JOIN quotes q ON q.id = j.value ORDER BY q.id`).all(json) as { id: number; held: Held | null }[];
+  const inSnapshot = new Set(snapshot && rows.length
+    ? (await snapshot.store.all<{ id: number }>("SELECT r.id FROM json_each(?) j JOIN records r ON r.id = j.value WHERE r.kind = 'quote'", [json])).map((r) => r.id)
+    : []);
+  return {
+    site: snapshot?.level ?? "none", site_built_at: snapshot?.builtAt || null,
+    quotes: rows.map((r): PublicStatus => ({ quote_id: r.id, shown: inSnapshot.has(r.id), held: r.held })),
+  };
+}
+
+/** The ids in ?ids= (a string, split at commas) or a POST body's ids (a list), or a ToolError saying what's wrong. */
+function statusIds(value: unknown, query = false): number[] {
+  const list = query && typeof value === "string" ? value.split(",").map((v) => v.trim()).filter(Boolean).map((v) => (/^\d+$/.test(v) ? Number(v) : v)) : value;
+  if (!Array.isArray(list) || !list.every((v) => Number.isInteger(v) && (v as number) >= 1)) throw new ToolError("Send ids: a list of quote numbers.", { error: "bad-request" });
+  if (list.length > MAX_IDS) throw new ToolError(`Send at most ${MAX_IDS} ids at once.`, { error: "bad-request" });
+  return list as number[];
+}
+
+/** Answers /api/papers/public; the caller has checked the request came over the LAN. */
+export async function handlePublicStatus(db: DB, snapshot: (() => Promise<Published | null>) | undefined, req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+  try {
+    let ids: number[];
+    if (req.method === "GET") ids = statusIds(url.searchParams.get("ids") ?? "", true);
+    else if (req.method === "POST") {
+      if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "bad-request", message: "Send application/json." });
+      const body = await readJson(req, MAX_IDS_BODY);
+      ids = statusIds(body && typeof body === "object" && !Array.isArray(body) ? (body as { ids?: unknown }).ids : undefined);
+    } else {
+      res.writeHead(405, { allow: "GET, POST", "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Method not allowed." }));
+      return;
+    }
+    return send(res, 200, await publicStatus(db, ids, (await snapshot?.()) ?? null));
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    send(res, 400, { ...error.data, error: "bad-request", message: error.message });
+  }
+}
+
+async function readJson(req: http.IncomingMessage, max = MAX_BODY): Promise<unknown> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) throw new ToolError("The body is too large.", { error: "bad-request" });
+    if (size > max) throw new ToolError("The body is too large.", { error: "bad-request" });
     chunks.push(chunk as Buffer);
   }
   try {
@@ -124,12 +185,15 @@ function quoteArgs(body: unknown): AddQuoteArgs & { by?: string } {
 }
 
 /** Answers /api/corpus/quotes, or with `reader` "papers" /api/papers/quotes; the caller has checked the request came over the LAN. */
-export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, url: URL, reader: "corpus" | "papers" = "corpus"): Promise<void> {
+export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, url: URL, reader: "corpus" | "papers" = "corpus",
+  snapshot?: () => Promise<Published | null>): Promise<void> {
   try {
     if (req.method === "GET" && reader === "papers") {
       const m = /^(?:zotero:)?((?:users|groups)\/\d+)\/([A-Z0-9]{8})$/i.exec(url.searchParams.get("item")?.trim() ?? "");
       if (!m) return send(res, 400, { error: "bad-request", message: "Send ?item=zotero:<library>/<key>, such as zotero:users/1/ABCD2345." });
-      return send(res, 200, paperQuotes(db, m[1], m[2].toUpperCase()));
+      const answer = paperQuotes(db, m[1], m[2].toUpperCase());
+      const status = new Map((await publicStatus(db, answer.quotes.map((q) => q.id), (await snapshot?.()) ?? null)).quotes.map((s) => [s.quote_id, s]));
+      return send(res, 200, { ...answer, quotes: answer.quotes.map((q) => ({ ...q, public: { shown: status.get(q.id)?.shown ?? false, held: status.get(q.id)?.held ?? null } })) });
     }
     if (req.method === "GET") {
       const book = url.searchParams.get("book")?.trim();

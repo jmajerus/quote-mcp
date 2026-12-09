@@ -218,8 +218,10 @@ describe("papers-mcp's reader route", () => {
       expect(getQuote(db, answer.quote.id)).toMatchObject({ generative: false, label: `#${answer.quote.id}`, provenance: { channel: "reader", generative: false, by: "jo@example.org" } });
       const lan = (await (await s.post({ work: `zotero:${PRIMARY}/${KEY}`, text: "and it lasted", by: "LAN" })).json()) as { quote: { id: number } };
       expect(getQuote(db, lan.quote.id)).toMatchObject({ provenance: { channel: "reader", by: "lan" } });
-      const listed = (await (await fetch(`${s.base}?item=zotero:${PRIMARY}/${KEY}`)).json()) as { quotes: { id: number }[] };
+      const listed = (await (await fetch(`${s.base}?item=zotero:${PRIMARY}/${KEY}`)).json()) as { quotes: { id: number; public: unknown }[] };
       expect(listed.quotes.map((q) => q.id)).toEqual([answer.quote.id, lan.quote.id]);
+      // No public snapshot here, so nothing is shown; a person's quote isn't held back.
+      expect(listed.quotes[0].public).toMatchObject({ shown: false });
       // The reader saves only a Zotero item's words.
       expect((await s.post({ work: "main:42", text: "Anything" })).status).toBe(400);
     } finally {
