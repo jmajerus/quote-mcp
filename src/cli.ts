@@ -19,7 +19,7 @@ import { runImport } from "./import.js";
 import { loadDictionary } from "./ocr.js";
 import { loadCollections, loadIntro, loadSiteSettings } from "./intro.js";
 import { LEVELS, type Level } from "./public.js";
-import { snapshotReader } from "./published-sqlite.js";
+import { snapshotReader, snapshotSite } from "./published-sqlite.js";
 import { d1ConfigFrom, d1Http } from "./d1-http.js";
 import { openReplicaState, pending, startDrain, tick } from "./drain.js";
 import { replicaScript } from "./replica.js";
@@ -324,6 +324,7 @@ function configCommand() {
 async function serveCommand() {
   const conceptSets = sets();
   const snapshot = level() === "none" ? undefined : snapshotReader(snapshotFile());
+  const site = level() === "none" ? undefined : snapshotSite(snapshotFile());
   const replica = snapshot ? startDrain(snapshotFile(), replicaStateFile(), process.env, wranglerFile()) : undefined;
   // The concepts changed: rebuild the public snapshot, which the drain then ships.
   const rebuild = () => {
@@ -337,7 +338,7 @@ async function serveCommand() {
     }
   };
   const terms = startTermSync({ file: process.env.QUOTE_DB ?? "data/quotes.db", sets: conceptSets, onApplied: rebuild });
-  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, replica, terms, capture: capture(), tls: tlsListener(), holdings: holdingsConfig() ?? undefined };
+  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, capture: capture(), tls: tlsListener(), holdings: holdingsConfig() ?? undefined };
   await serveHttp(openReadOnly(), options);
   if (process.env.QUOTE_PUBLIC_PORT) await servePublic({ ...options, port: Number(process.env.QUOTE_PUBLIC_PORT) });
 }

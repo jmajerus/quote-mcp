@@ -3,17 +3,17 @@
 export const CSS = `
 :root {
   --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --border: #dedcd6;
-  --accent: #2f5d8a; --chip: #eef2f7; --chip-text: #23405e; --warn: #a15c07; --warn-bg: #fdf1e0; --ok: #2e7d4f; --quote: #f2f0ea;
+  --accent: #2f5d8a; --chip: #eef2f7; --chip-text: #23405e; --warn: #a15c07; --warn-bg: #fdf1e0; --ok: #2e7d4f; --quote: #f2f0ea; --public-bg: #f1f6fb;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #161615; --surface: #1f1f1d; --text: #ecebe6; --muted: #a3a29b; --border: #3a3935;
-    --accent: #7fb0e0; --chip: #233142; --chip-text: #cfe0f2; --warn: #e0a85a; --warn-bg: #3a2c18; --ok: #6cc290; --quote: #262522;
+    --accent: #7fb0e0; --chip: #233142; --chip-text: #cfe0f2; --warn: #e0a85a; --warn-bg: #3a2c18; --ok: #6cc290; --quote: #262522; --public-bg: #1f2a36;
   }
 }
 :root[data-theme="dark"] {
   --bg: #161615; --surface: #1f1f1d; --text: #ecebe6; --muted: #a3a29b; --border: #3a3935;
-  --accent: #7fb0e0; --chip: #233142; --chip-text: #cfe0f2; --warn: #e0a85a; --warn-bg: #3a2c18; --ok: #6cc290; --quote: #262522;
+  --accent: #7fb0e0; --chip: #233142; --chip-text: #cfe0f2; --warn: #e0a85a; --warn-bg: #3a2c18; --ok: #6cc290; --quote: #262522; --public-bg: #1f2a36;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -61,6 +61,7 @@ form.edit .actions { margin-top: 16px; display: flex; gap: 12px; align-items: ce
 .error { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 8px 12px; }
 button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--surface); cursor: pointer; }
 .result { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+.result.public { background: var(--public-bg); }
 .result .text { margin: 0 0 6px; }
 .result .badges { display: flex; flex-wrap: wrap; align-items: center; }
 .result .badges .status { margin-left: auto; padding-left: 8px; }

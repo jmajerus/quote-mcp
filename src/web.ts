@@ -15,6 +15,7 @@ import { type ConceptSet, captureSpaces } from "./sets.js";
 import { includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 import { describeProvenance } from "./provenance.js";
+import type { SiteView } from "./published-sqlite.js";
 import { type Held, type PublicChoice, promote, publicChoice } from "./selection.js";
 import { type Synset, senseKey } from "./wordnet.js";
 
@@ -61,26 +62,53 @@ function tagChips(tags: { tag: string; concept: string | null }[]): string {
 
 type Listed = ReturnType<typeof searchQuotes>["quotes"][number];
 
-/** For an agent's record the agent badge already says why, so its status reads just "private". */
-const HELD_LABEL: Record<Held, string> = { tagged: "private: tagged", agent: "private", fragment: "private: part of a sentence", unchecked: "private: not yet checked" };
+/**
+ * Why a record is held back, in the words papers-mcp's Quotes page and corpus-mcp's Reader use too, so a quote reads
+ * the same everywhere it's shown. "note" and "unparsed" are the site's rules (src/public.ts), not src/selection.ts's.
+ */
+type HeldReason = Held | "note" | "unparsed";
+const HELD_WORDS: Record<HeldReason, string> = {
+  tagged: "tagged private", agent: "saved by an agent", fragment: "part of a sentence", unchecked: "not yet checked",
+  note: "a note: the site doesn't share notes", unparsed: "couldn't be read",
+};
+const RULE_REASON: Record<"note" | "unparsed", string> = {
+  note: "A note, and the public site doesn't share notes (QUOTE_PUBLIC_NOTES).", unparsed: "The import couldn't read it into a quote; see the Unparsed worklist.",
+};
+
+/** A record's public label: what the built site shows (site), and what the store decides now (p), which the next build follows. */
+export interface PublicLabel { label: string; private: boolean; title: string; tint: boolean }
+
+export function publicLabel(q: { id: number; kind: string; status: string }, p: PublicChoice, site: SiteView | null | undefined): PublicLabel | null {
+  const rule = !p.held && q.status === "unparsed" ? "unparsed" : !p.held && site && q.kind === "note" && !(site.level === "quotes" && site.notes) ? "note" : null;
+  const held: HeldReason | null = p.held ?? rule;
+  const title = rule ? RULE_REASON[rule] : p.reason;
+  // No public site: nothing is shown, so only a reason or a promotion is worth a label.
+  if (!site) return held ? { label: `private · ${HELD_WORDS[held]}`, private: true, title, tint: false } : p.promoted ? { label: "promoted", private: false, title, tint: false } : null;
+  const shown = site.shown.has(q.id);
+  const built = ` The public site was built ${site.builtAt.slice(0, 16).replace("T", " ")}.`;
+  const label = held
+    ? shown ? `public · leaves at the next build: ${HELD_WORDS[held]}` : `private · ${HELD_WORDS[held]}`
+    : shown ? (p.promoted ? "public · promoted" : "public") : `private · ${p.promoted ? "promoted: " : ""}joins at the next build`;
+  return { label, private: !shown, title: shown === !held ? title : title + built, tint: shown && site.level === "quotes" };
+}
 
 /**
  * Who saved a record and whether the public site shows it, as two separate badges: "agent" stays when the record is
- * promoted, and the status reads "private" with its reason, or "promoted". A public record no one promoted has neither.
+ * promoted, and the public label (publicLabel) says what the site shows and why.
  */
-function statusBadges(q: Listed, p: PublicChoice): string {
+function statusBadges(q: Listed, l: PublicLabel | null): string {
   const agent = q.generative ? '<span class="kind" title="Saved by a generative agent">agent</span>' : "";
-  const status = p.held ? `<span class="kind held" title="${esc(p.reason)}">${HELD_LABEL[p.held]}</span>`
-    : p.promoted ? `<span class="kind" title="${esc(p.reason)}">promoted</span>` : "";
+  const status = l ? `<span class="kind${l.private ? " held" : ""}" title="${esc(l.title)}">${esc(l.label)}</span>` : "";
   return agent || status ? `<span class="status">${agent}${status}</span>` : "";
 }
 
-function quoteCard(q: Listed, p: PublicChoice): string {
+function quoteCard(q: Listed, p: PublicChoice, site?: SiteView | null): string {
+  const l = publicLabel(q, p, site);
   const words = q.kind === "note" ? q.note ?? "" : q.text;
   const text = q.snippet ? emphasisHtml(q.snippet).replace(/«/g, "<mark>").replace(/»/g, "</mark>") : emphasisHtml(words.length > 420 ? `${words.slice(0, 420)}…` : words);
-  return `<div class="result"><p class="text"><a href="/admin/quotes/${q.id}"${q.generative ? ' title="Saved by a generative agent"' : ""}>${q.label}</a> ${q.kind === "note" ? '<span class="kind">note</span> ' : ""}${text}</p>
+  return `<div class="result${l?.tint ? " public" : ""}"><p class="text"><a href="/admin/quotes/${q.id}"${q.generative ? ' title="Saved by a generative agent"' : ""}>${q.label}</a> ${q.kind === "note" ? '<span class="kind">note</span> ' : ""}${text}</p>
 <div class="meta">${workLine(q.work, q.attribution)}${q.locator ? ` · ${esc(q.locator)}` : ""}${q.chapter_author ? ` · by ${esc(q.chapter_author)}` : ""}</div>
-<div class="badges">${tagChips(q.tags)}${q.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${statusBadges(q, p)}</div></div>`;
+<div class="badges">${tagChips(q.tags)}${q.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${statusBadges(q, l)}</div></div>`;
 }
 
 function pager(base: string, params: Record<string, unknown>, total: number, offset: number, limit: number): string {
@@ -142,7 +170,7 @@ export function adminRedirect(db: DB, path: string, params: URLSearchParams): st
 
 const JUMP_PLACEHOLDER = 'Words, "a phrase", or #848 / G848';
 
-function quotesPage(db: DB, p: URLSearchParams, waiting?: Waiting | null): string {
+function quotesPage(db: DB, p: URLSearchParams, waiting?: Waiting | null, site?: SiteView | null): string {
   const { exact, include } = includeChoice(p.has("include") ? p.getAll("include") : null);
   // A number with no quote behind it is searched for as a word, with a note that there's no such quote.
   const number = quoteNumber(p);
@@ -164,7 +192,7 @@ function quotesPage(db: DB, p: URLSearchParams, waiting?: Waiting | null): strin
       const itemType = db.prepare("SELECT item_type FROM works WHERE id = ?").pluck().get(r.works[0]) as string | null;
       add = waitingPanel(waiting, r.works[0]) + `<p class="sub"><a href="/admin/capture?work=${r.works[0]}">Add a quote</a> to this ${workLabel(itemType)}.</p>`;
     }
-    body = r.quotes.map((q) => quoteCard(q, publicChoice(db, q.id))).join("") + pager("/admin/quotes", { ...params, offset: undefined }, r.total, r.offset, r.limit);
+    body = r.quotes.map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("") + pager("/admin/quotes", { ...params, offset: undefined }, r.total, r.offset, r.limit);
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
     body = `<p class="flag">${esc(error.message)}</p>`;
@@ -204,7 +232,7 @@ ${(Object.keys(x.change) as (keyof typeof x.change)[]).map((k) => `<tr><th>${lab
     : `<code>quote-mcp proposals --accept ${x.id}</code>`}</p>`;
 }
 
-function quotePage(db: DB, id: number): string {
+function quotePage(db: DB, id: number, site?: SiteView | null): string {
   const q = getQuote(db, id);
   const c = citeQuote(db, id);
   const rows = (pairs: [string, string][]) => pairs.filter(([, v]) => v).map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join("");
@@ -223,7 +251,7 @@ ${note ? (q.note ? `<div class="words">${esc(q.note)}</div>` : '<p class="note">
     ["Suspect words", suspectWords(id, q.suspect_words as { token: string; reason: string; suggestion?: string }[])],
     ["Came from", (q.origins as { kind: string; ref: string }[]).map((o) => `${esc(o.kind)} ${esc(o.ref)}`).join("<br>")],
     ["Provenance", esc(describeProvenance(q.provenance))],
-    ["Public site", publicRow(id, q.public)],
+    ["Public site", publicRow({ id, kind: q.kind, status: q.status }, q.public, site)],
   ])}</table></div>
 ${(q.proposals as Proposal[]).length ? `<h2>Proposed changes</h2>${(q.proposals as Proposal[]).map(proposalBlock).join("")}` : ""}
 <h2>Citation</h2>${c.pandoc ? `<p><code>${esc(c.pandoc)}</code></p>` : ""}${c.warnings.map((w) => `<p class="note">${esc(w)}</p>`).join("")}
@@ -236,11 +264,14 @@ ${(q.history as { at: string; kind: string; reason: string }[]).map((h) => `<tr>
  * Whether the public site shows the record, why, and the button a person uses to promote it (or take that back).
  * Promoting is a person's choice, so it's here and in the CLI, and no MCP tool does it.
  */
-function publicRow(id: number, p: PublicChoice): string {
+function publicRow(q: { id: number; kind: string; status: string }, p: PublicChoice, site?: SiteView | null): string {
+  const id = q.id;
+  const l = publicLabel(q, p, site);
   const button = (undo: boolean, label: string) => `<form class="accept" method="post" action="/admin/quotes/${id}/promote">${undo ? '<input type="hidden" name="undo" value="1">' : ""}<button>${label}</button></form>`;
   // Promoting can't override the private tag, so a tagged record is offered no button (only Take back for an old promotion).
   const action = p.promoted ? button(true, "Take back") : p.shown || p.held === "tagged" ? "" : button(false, "Promote");
-  return `${p.shown ? "Shown" : "Not shown"}: ${esc(p.reason)}${p.promoted ? ` (${esc(p.promoted.at.slice(0, 10))})` : ""} ${action}`;
+  const label = l ? `<span class="kind${l.private ? " held" : ""}" title="${esc(l.title)}">${esc(l.label)}</span> ` : "";
+  return `${label}${esc(l?.title ?? p.reason)}${p.promoted ? ` (${esc(p.promoted.at.slice(0, 10))})` : ""} ${action}`;
 }
 
 /** Saves a promotion posted from the quote page, by the person signed in: a redirect back. The next import republishes. */
@@ -296,7 +327,7 @@ ${broader ? `<tr><th>WordNet broader</th><td>${broader}</td></tr>` : ""}`;
   return `<tr><th>WordNet</th><td><a href="https://en-word.net/lemma/${encodeURIComponent(word)}" title="WordNet 3.0 synset ${esc(uri!)}">${esc(word)}</a> (${esc(pos.replace("adjectivesatellite", "adjective"))}, sense ${sense})</td></tr>`;
 }
 
-function conceptPage(db: DB, slug: string, p: URLSearchParams): string {
+function conceptPage(db: DB, slug: string, p: URLSearchParams, site?: SiteView | null): string {
   const c = getConcept(db, slug);
   const offset = Number(p.get("offset") ?? 0);
   const quotes = searchQuotes(db, { concept: c.slug, limit: 25, offset });
@@ -305,7 +336,7 @@ function conceptPage(db: DB, slug: string, p: URLSearchParams): string {
 ${c.definition ? `<p>${esc(c.definition)}</p>` : ""}
 <div class="scroll"><table>${c.alt_labels.length ? `<tr><th>Also</th><td>${c.alt_labels.map(esc).join(", ")}</td></tr>` : ""}${relations}
 ${wordnetRow(c.wordnet, c.synset)}</table></div>
-<h2>Quotes, with narrower concepts</h2>${quotes.quotes.map((q) => quoteCard(q, publicChoice(db, q.id))).join("")}${pager(`/admin/concepts/${pathSegment(c.slug)}`, {}, quotes.total, quotes.offset, quotes.limit)}`);
+<h2>Quotes, with narrower concepts</h2>${quotes.quotes.map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("")}${pager(`/admin/concepts/${pathSegment(c.slug)}`, {}, quotes.total, quotes.offset, quotes.limit)}`);
 }
 
 /** A word for a POSIX shell, in single quotes, so a tag copied from the worklist runs nothing. */
@@ -313,7 +344,7 @@ function shellWord(s: string): string {
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
-function worklistPage(db: DB, queue: Queue, p: URLSearchParams): string {
+function worklistPage(db: DB, queue: Queue, p: URLSearchParams, site?: SiteView | null): string {
   const offset = Number(p.get("offset") ?? 0);
   const r = worklist(db, queue, { offset, limit: 50 }) as Record<string, unknown> & { total: number; offset: number; limit: number };
   let body = "";
@@ -330,7 +361,7 @@ ${(r.proposals as (Proposal & { quote: { id: number; text: string; work: string 
     body = `<p>terminology-mcp holds the concepts. To make a tag one, propose it there with a quote as evidence; the quote's tag stays as it is, and resolves once the concept arrives.</p>
 <div class="scroll"><table><tr><th>Tag</th><th>Quotes</th><th>Propose</th></tr>${tags.map((t) => `<tr><td><a href="/admin/quotes${qs({ tag: t.tag, status: "any" })}">${esc(t.tag)}</a></td><td>${t.quotes}</td><td><code>quote-mcp propose ${esc(shellWord(t.tag))}</code></td></tr>`).join("")}</table></div>`;
   } else {
-    body = (r.quotes as Listed[]).map((q) => quoteCard(q, publicChoice(db, q.id))).join("");
+    body = (r.quotes as Listed[]).map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("");
   }
   return page(QUEUE_LABEL[queue], "worklists", `<h1>${QUEUE_LABEL[queue]}</h1><p class="sub"><a href="/admin/worklists">All worklists</a></p>${body}${"tags" in r ? "" : pager(`/admin/worklists/${queue}`, {}, r.total, r.offset, r.limit)}`);
 }
@@ -898,20 +929,21 @@ export async function saveCaptureForm(writer: DB, form: URLSearchParams, editor:
 }
 
 /** The HTML for an /admin path, or null when there is no such page. */
-export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null): string | null {
+/** `site` is what the public snapshot shows (src/published-sqlite.ts snapshotSite), for each quote's public label; without it there's no public site. */
+export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null, site?: SiteView | null): string | null {
   if (path === "/admin" || path === "/admin/") return overviewPage(db, waiting);
-  if (path === "/admin/quotes") return quotesPage(db, params, waiting);
+  if (path === "/admin/quotes") return quotesPage(db, params, waiting, site);
   if (path === "/admin/capture") return capturePage(db, params, undefined, undefined, sets);
   let m = /^\/admin\/quotes\/(\d+)$/.exec(path);
-  if (m) return quotePage(db, Number(m[1]));
+  if (m) return quotePage(db, Number(m[1]), site);
   m = /^\/admin\/quotes\/(\d+)\/edit$/.exec(path);
   if (m) return editPage(db, Number(m[1]), undefined, undefined, sets);
   if (path === "/admin/concepts") return conceptsPage(db, params);
   m = /^\/admin\/concepts\/([^/]+)$/.exec(path);
-  if (m) return conceptPage(db, decodeURIComponent(m[1]), params);
+  if (m) return conceptPage(db, decodeURIComponent(m[1]), params, site);
   if (path === "/admin/worklists") return page("Worklists", "worklists", `<h1>Worklists</h1>${worklistTable(overview(db).queues)}`);
   m = /^\/admin\/worklists\/([a-z_]+)$/.exec(path);
-  if (m && (QUEUES as readonly string[]).includes(m[1])) return worklistPage(db, m[1] as Queue, params);
+  if (m && (QUEUES as readonly string[]).includes(m[1])) return worklistPage(db, m[1] as Queue, params, site);
   return null;
 }
 
