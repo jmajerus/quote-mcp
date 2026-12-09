@@ -108,6 +108,9 @@ async function deploy({ skipTests }) {
   execFileSync("tar", ["czf", tarball, "-C", root, "dist", "deploy", "vocab", "vendor/csl", "worker/wrangler.jsonc", "package.json", "package-lock.json"]);
   execFileSync("scp", [...sshOptions, tarball, `${HOST}:/tmp/`], { env: sshEnv(), stdio: "inherit" });
   fs.rmSync(tarball);
+  // What the server runs, written before the restart so /health reports this release from its first answer;
+  // a rollback puts the previous record back.
+  const deployed = deployedRecord({ branch: git(["rev-parse", "--abbrev-ref", "HEAD"]), commit: git(["rev-parse", "HEAD"]), local: true, dirty: git(["status", "--porcelain"]) !== "" });
 
   await runAsRoot(`
 set -euo pipefail
@@ -126,6 +129,7 @@ first_import=/var/lib/quote-mcp/first-import.pending
 # previous release refuses a store at a newer schema.
 pre_migrate=/var/lib/quote-mcp/pre-migrate.db
 rm -f "$pre_migrate"
+deployed_written=""
 install_units() {
   # Chained, since a rollback calls it in a condition, where set -e doesn't apply.
   install -m 0644 "$1/deploy/quote-mcp.service" "$1/deploy/quote-import.service" "$1/deploy/quote-import.timer" \\
@@ -140,6 +144,9 @@ rollback() {
   status=$?
   [ "$status" -eq 0 ] && return
   journalctl -u quote-mcp.service -n 20 --no-pager || true
+  if [ -n "$deployed_written" ]; then
+    if [ -f ${DEPLOYED}.previous ]; then mv ${DEPLOYED}.previous ${DEPLOYED} || true; else rm -f ${DEPLOYED}; fi
+  fi
   if [ -n "$previous" ]; then
     ln -sfn "$previous" /opt/quote-mcp/current
     units=1
@@ -207,6 +214,10 @@ if [ ! -s /var/lib/quote-mcp/tls/cert.pem ] || [ ! -s /var/lib/quote-mcp/tls/key
 fi
 systemctl enable --quiet quote-mcp.service quote-import.timer quote-backup.timer
 systemctl start quote-import.timer quote-backup.timer
+rm -f ${DEPLOYED}.previous
+if [ -f ${DEPLOYED} ]; then cp -p ${DEPLOYED} ${DEPLOYED}.previous; fi
+deployed_written=1
+printf %s ${shellQuote(deployed)} | base64 -d > ${DEPLOYED}.new && chmod 0644 ${DEPLOYED}.new && mv ${DEPLOYED}.new ${DEPLOYED}
 systemctl restart quote-mcp.service
 for i in $(seq 1 20); do
   if curl -sf "http://127.0.0.1:$QUOTE_PORT/health" && curl -sfk "https://127.0.0.1:8443/health"; then echo; echo "installed=${id}"; break; fi
@@ -215,11 +226,10 @@ done
 curl -sf -o /dev/null "http://127.0.0.1:$QUOTE_PORT/health"
 curl -sfk -o /dev/null "https://127.0.0.1:8443/health"
 trap - EXIT
-rm -f "$pre_migrate"
+rm -f "$pre_migrate" ${DEPLOYED}.previous
 # Pruning old releases is housekeeping; failing at it doesn't fail the deploy.
 ls -1dt /opt/quote-mcp/releases/* | tail -n +4 | xargs -r rm -rf || echo "couldn't prune old releases" >&2
 `);
-  await writeDeployed({ branch: git(["rev-parse", "--abbrev-ref", "HEAD"]), commit: git(["rev-parse", "HEAD"]), local: true, dirty: git(["status", "--porcelain"]) !== "" });
 }
 
 function git(args) {
@@ -228,10 +238,9 @@ function git(args) {
 
 const DEPLOYED = "/var/lib/quote-mcp/deployed.json";
 
-/** Records what the server now runs ({ branch, commit, local, dirty, at }), for /health and tools/quote-status.mjs. */
-async function writeDeployed(record) {
-  const encoded = Buffer.from(JSON.stringify({ ...record, at: new Date().toISOString() })).toString("base64");
-  await runAsRoot(`printf %s ${shellQuote(encoded)} | base64 -d > ${DEPLOYED}.new && chmod 0644 ${DEPLOYED}.new && mv ${DEPLOYED}.new ${DEPLOYED} && echo`);
+/** What the server runs ({ branch, commit, local, dirty, at }), for /health and tools/quote-status.mjs, base64 for the remote script. */
+function deployedRecord(record) {
+  return Buffer.from(JSON.stringify({ ...record, at: new Date().toISOString() })).toString("base64");
 }
 
 async function main(argv) {
