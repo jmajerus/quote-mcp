@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, zoteroRefresher } from "../src/capture.js";
+import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, zoteroRefresher } from "../src/capture.js";
 import http from "node:http";
 import { ToolError } from "../src/common.js";
 import { bookQuotes, handleCorpusQuotes } from "../src/corpus-api.js";
 import { deleteQuote, editQuote } from "../src/edits.js";
 import type { DB } from "../src/db.js";
 import { holdingsCounts } from "../src/holdings.js";
+import { promote } from "../src/selection.js";
 import { runImport } from "../src/import.js";
 import { calibreAuthor, chapterLocator, citeQuote, getQuote, searchQuotes, worklist } from "../src/queries.js";
 import { drupal, makeStore } from "./fixture.js";
@@ -274,6 +275,96 @@ describe("add_quote", () => {
     const id = saved(await addQuote(db, { work: "main:42", text: "disrespectful behavior" }, options())).id;
     importWithSite(db, { drupal, primary: PRIMARY, sources: [PRIMARY], dictionary: new Set(["mobbing"]) });
     expect(db.prepare("SELECT flags FROM quotes WHERE id = ?").pluck().get(id)).toBe("[]");
+  });
+});
+
+describe("lengthening a saved quote (add_quote's extends)", () => {
+  const LONG = "It begins when an individual becomes the target of disrespectful behavior.";
+  const fragment = async (text = "becomes the target") => saved(await addQuote(db, { work: "main:42", text, tags: ["mobbing"], comment: "the onset" }, options())).id;
+
+  it("gives an agent's fragment the whole passage in place: same number, tags, and comment; new text, place, and anchor", async () => {
+    const id = await fragment();
+    const before = db.prepare("SELECT COUNT(*) FROM quotes").pluck().get();
+    const r = await addQuote(db, { work: "main:42", text: LONG, extends: id, tags: ["project:on-curiosity"], request_id: "ext-1" }, options());
+    expect(r).toMatchObject({ saved: true, extended: id, status: "verified", anchored: true, quote: { id, text: LONG, status: "verified" } });
+    expect(saved(r).tags.map((t) => t.tag).sort()).toEqual(["mobbing", "project:on-curiosity"]);
+    expect(getQuote(db, id).comment).toBe("the onset");
+    expect(corpus.anchors.get(id)).toMatchObject({ text: LONG });
+    expect(db.prepare("SELECT kind, before, after FROM history WHERE quote_id = ? ORDER BY id DESC").get(id)).toEqual({ kind: "extended", before: "becomes the target", after: LONG });
+    expect(db.prepare("SELECT COUNT(*) FROM quotes").pluck().get()).toBe(before);
+    expect(searchQuotes(db, { query: "disrespectful" }).quotes.map((q) => q.id)).toEqual([id]);
+    // The whole sentence now, read from the new anchor.
+    expect(JSON.parse(db.prepare("SELECT sentence FROM quotes WHERE id = ?").pluck().get(id) as string)).toMatchObject({ starts: true, ends: true });
+    // A retry returns it, unchanged; the same words again change nothing.
+    expect(await addQuote(db, { work: "main:42", text: LONG, extends: id, request_id: "ext-1" }, options())).toMatchObject({ saved: false, quote: { id, text: LONG } });
+    expect(await addQuote(db, { work: "main:42", text: LONG, extends: id }, options())).toMatchObject({ saved: false, quote: { id } });
+  });
+
+  it("refuses a quote a person saved, edited, or promoted, before asking corpus-mcp", async () => {
+    const person = await fragment("becomes the target");
+    db.prepare("UPDATE quotes SET provenance = json_set(provenance, '$.generative', json('false')) WHERE id = ?").run(person);
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: person }, options()), /wasn't saved by an agent/);
+    const edited = await fragment("disrespectful behavior");
+    db.prepare("UPDATE quotes SET edited = 1 WHERE id = ?").run(edited);
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: edited }, options()), /edited by a person/);
+    const promoted = await fragment("an individual");
+    promote(db, promoted, "owner@example.com");
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: promoted }, options()), /promoted/);
+    expect(corpus.verified.map((v) => v.text)).not.toContain(LONG);
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: 99999 }, options()), /no quote 99999/);
+    // The reader's selections are a person's.
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: person }, { ...options(), reader: true }), /Only an agent's add_quote/);
+  });
+
+  it("refuses text that doesn't hold the quote's words whole, or isn't in the book, and leaves the quote as it was", async () => {
+    const id = await fragment();
+    await rejects(addQuote(db, { work: "main:42", text: "Mobbing is an emotional assault.", extends: id }, options()), /aren't a run of the new text/);
+    await rejects(addQuote(db, { work: "main:42", text: "Words the book doesn't have.", extends: id }, options()), /Not found/);
+    // Words cut from inside a word aren't a run of the whole word.
+    const cut = await fragment("egins when an");
+    await rejects(addQuote(db, { work: "main:42", text: "It begins when an individual", extends: cut }, options()), /aren't a run/);
+    expect(getQuote(db, id)).toMatchObject({ text: "becomes the target" });
+    expect(db.prepare("SELECT COUNT(*) FROM history WHERE kind = 'extended'").pluck().get()).toBe(0);
+  });
+
+  it("lengthens a fragment longer than the 120 letters the duplicate check compares", async () => {
+    const opening = "Mobbing is an emotional assault. It begins when an individual becomes the target of disrespectful and harmful behavior at work, from colleagues and managers alike";
+    const long = `${opening} and grows.`;
+    corpus.books.set("main:42", { book: mobbingBook, text: `${long} Then it spreads.` });
+    expect(opening.replace(/[^a-z]/gi, "").length).toBeGreaterThan(120);
+    const id = saved(await addQuote(db, { work: "main:42", text: opening }, options())).id;
+    expect(await addQuote(db, { work: "main:42", text: long, extends: id }, options())).toMatchObject({ saved: true, extended: id, quote: { text: long } });
+  });
+
+  it("refuses when a person promotes the quote while corpus-mcp is checking the words", async () => {
+    const id = await fragment();
+    const verify = corpus.verify.bind(corpus);
+    corpus.verify = async (r) => {
+      promote(db, id, "owner@example.com");
+      return verify(r);
+    };
+    await rejects(addQuote(db, { work: "main:42", text: LONG, extends: id }, options()), /promoted.*quote \d+ is unchanged/);
+    expect(getQuote(db, id)).toMatchObject({ text: "becomes the target" });
+  });
+
+  it("posts only the new anchor when corpus-mcp couldn't take it at once", async () => {
+    const id = await fragment();
+    corpus.anchorErrors = [0, 1, 2].map(() => new CorpusError(0, "unreachable"));
+    expect(await addQuote(db, { work: "main:42", text: LONG, extends: id }, options())).toMatchObject({ saved: true, anchored: false, quote: { flags: ["anchor_missing"] } });
+    corpus.anchors.clear();
+    expect(await retryAnchors(db, corpus)).toEqual({ tried: 1, stored: 1 });
+    expect(corpus.anchors.get(id)).toMatchObject({ text: LONG });
+  });
+
+  it("reads a run as whole words, wherever the spacing differs", () => {
+    expect(containsRun(LONG, "becomes the target")).toBe(true);
+    expect(containsRun(LONG, "becomes  the\ntarget")).toBe(true);
+    expect(containsRun(LONG, "egins when")).toBe(false);
+    expect(containsRun(LONG, "the targ")).toBe(false);
+    expect(containsRun(LONG, "behavior.")).toBe(true);
+    expect(containsRun("a cat and a cat", "cat")).toBe(true);
+    expect(containsRun("concatenate cat", "cat")).toBe(true);
+    expect(containsRun(LONG, "")).toBe(false);
   });
 });
 

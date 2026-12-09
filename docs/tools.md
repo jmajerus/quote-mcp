@@ -69,3 +69,19 @@ no quotation to cite.
 A note is your own words at a place in a work, with no quoted text: its words are in `note`. Search finds
 notes and quotes together unless `kind` is given. See [Importing](importing.md#margin-notes) for how notes
 get in.
+
+## Lengthening a saved quote (add_quote's extends)
+
+A quote outlives the piece it was saved for, so an agent saves the complete thought a cited sentence belongs to, and
+the piece quotes a run of it. When an agent saved a fragment earlier, `add_quote` with `extends: <its number>` and the
+longer text lengthens that quote in place, instead of saving a second copy beside it:
+
+- The longer text is checked against the book or paper as any `add_quote` is. The saved quote's words must be a run
+  of it, whole words, in the same work and the same service (corpus-mcp or papers-mcp).
+- The quote keeps its number, tags, comment (unless a new `comment` is given), and history; it takes the new text,
+  place, and anchor, and its history gains an `extended` entry with the old and new words. A draft citing the number
+  can quote the old words as a run of the new.
+- Only a verified quote an agent saved, that no person has edited or promoted, can be lengthened. For any other the
+  error is `not-extendable` and nothing changes: a person's quote, or one a person approved, changes only by their hand
+  (`propose_quote_fix`, which can't change a verified quote's words).
+- The answer is `add_quote`'s, with `extended: <number>`. A retry with the same `request_id` returns the quote.

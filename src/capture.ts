@@ -5,12 +5,12 @@ import { type DB, NEXT_QUOTE_ID, getMeta, now, setMeta } from "./db.js";
 import { creators } from "./import.js";
 import { citedKey, citekeyOf } from "./csl.js";
 import { calibreSource, chapterLocator, currentAnchor, getQuote } from "./queries.js";
-import { type ClientSeen, corpusGenerative, stamp as provenanceStamp } from "./provenance.js";
+import { type ClientSeen, corpusGenerative, readProvenance, stamp as provenanceStamp } from "./provenance.js";
 import { quoteKey, yearOf } from "./text.js";
 import { absorbWork } from "./rematch.js";
 import { syncLibrary } from "./sync.js";
 import { type ApiItem, ZoteroClient, needsKey, zoteroConfig } from "./zotero.js";
-import { refreshSentences } from "./selection.js";
+import { PROMOTED, refreshSentences } from "./selection.js";
 import { type ItemRef, type PapersClient, hasPaper, keepsAnchor } from "./papers.js";
 
 /**
@@ -357,6 +357,12 @@ export interface AddQuoteArgs {
   tags?: string[];
   /** Makes a retry return the quote the first call saved. */
   request_id?: string;
+  /**
+   * A quote an agent saved that these words lengthen: its words must be a run of the new text, which is checked against
+   * the book as any add_quote's is. That quote then takes the longer text and the new anchor, keeping its number, tags,
+   * and history, instead of a second quote being saved. Refused for a quote a person saved, edited, or promoted.
+   */
+  extends?: number;
 }
 
 export interface AddQuoteOptions {
@@ -530,7 +536,9 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   const t = target(db, args.work, primary);
   // A retry of words already saved returns them without asking corpus-mcp again. corpus-mcp's own quotes are
   // checked anyway: one whose words are already here is taken over (save), which needs the fresh anchor.
-  const same = t.known !== undefined && origin !== "corpus" ? alreadySaved(db, origin, requestId, t.known, text) : undefined;
+  // Not when lengthening: the key is the first 120 letters, which a longer passage can share with the quote it lengthens
+  // (extend compares the whole text itself, after the check).
+  const same = t.known !== undefined && origin !== "corpus" && args.extends === undefined ? alreadySaved(db, origin, requestId, t.known, text) : undefined;
   if (same) return same;
   const spoken = origin === "capture";
   // A Zotero item whose PDF papers-mcp has indexed is checked there; anything else by corpus-mcp.
@@ -539,9 +547,12 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   // A paper is a Zotero item papers-mcp has indexed (its items feed, as the import copied it), or any item its reader sends.
   const paper = !spoken && t.item && (o.papersReader || hasPaper(db, t.item.library, t.item.key)) ? t.item : null;
   const source = spoken ? null : paper && o.papers ? o.papers : o.corpus;
+  // Lengthening a saved quote: refused before corpus-mcp is asked, when the quote isn't one an agent may lengthen.
+  const extending = args.extends !== undefined ? extendable(db, args.extends, origin, o.reader) : null;
   const plan = await planQuote(db, paper && o.papers ? { ...t, book: `zotero:${paper.library}/${paper.key}` } : t, text, pagesOf(args), source, spoken);
   // A paper's quote saved transcribed (papers-mcp off, or without the item or its text) still names the item, so the reader finds it.
   if (paper && plan.status === "transcribed" && !plan.item) plan.item = paperRef(db, paper.library, paper.key);
+  if (extending) return extend(db, extending, args, plan, requestId, o.actor ?? origin, origin, source);
 
   const saving = save(db, args, plan, requestId, o.actor ?? origin, origin, o.source, o.caller, o.reader);
   if (typeof saving !== "number" && !("takenOver" in saving)) return saving;
@@ -567,7 +578,7 @@ function sourceOf(db: DB, id: number): { book: Record<string, unknown> | null; i
   const s = calibreSource(db, id);
   if (s) return { book: s.book, ...(s.position ? { position: s.position } : {}) };
   const raw = db.prepare(`SELECT raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus') AND json_extract(raw, '$.item') IS NOT NULL
-    ORDER BY imported_at LIMIT 1`).pluck().get(id) as string | undefined;
+    ORDER BY imported_at DESC, rowid DESC LIMIT 1`).pluck().get(id) as string | undefined;
   if (!raw) return { book: null };
   const r = JSON.parse(raw) as { item: ItemRef; position?: { section: string | null; page_label: string | null; file_page?: number | null } };
   const a = currentAnchor(db, id);
@@ -677,11 +688,8 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     : origin === "corpus" ? provenanceStamp("corpus-mcp", corpusGenerative(source), stamp, (source?.created_by as string | null) ?? null)
     : provenanceStamp("mcp", true, stamp, caller?.by ?? null, caller?.client));
   const flags = [...(plan.locator ? [] : ["no_locator"]), ...(plan.anchor ? [ANCHOR_MISSING] : [])];
-  // A chapter of an EPUB has no page: its section is the place, kept in the comment.
-  const comment = [plan.section ? `Section: ${plan.section}` : null, args.comment?.trim() || null].filter(Boolean).join("\n\n") || null;
-  const raw = JSON.stringify({ request: { ...args, request_id: requestId }, ...(source ? { source } : {}), ...(plan.book ? { book: plan.book } : {}),
-    ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), ...(plan.anchor ? { anchor: plan.anchor } : {}),
-    ...(plan.restored ? { restored: { ...plan.restored, text: plan.text } } : {}) });
+  const comment = commentOf(plan, args.comment);
+  const raw = originRaw(args, plan, requestId, source);
   return db.transaction((): number | Record<string, unknown> => {
     if (origin === "corpus") {
       const has = db.prepare("SELECT id FROM quotes WHERE work_id = ? AND text_key = ? LIMIT 1").pluck().get(plan.work, quoteKey(plan.text)) as number | undefined;
@@ -696,9 +704,7 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     if (plan.book) keepCalibreBook(db, plan.book, stamp);
     const tags = [...new Set((args.tags ?? []).map((t) => t.trim()).filter(Boolean))];
     for (const tag of tags) db.prepare("INSERT OR IGNORE INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, ?, ?, ?)").run(id, tag, conceptOf(db, tag), origin);
-    const how = plan.status === "verified"
-      ? plan.item ? `checked against the PDF of Zotero item ${plan.item.library}/${plan.item.key} (papers-mcp)${plan.exact ? "" : "; the wording is the paper's"}`
-      : `checked against Calibre book ${plan.book!.book_id}${plan.exact ? "" : "; the wording is the book's"}` : plan.note;
+    const how = checkedHow(plan);
     const lead = origin === "capture" ? "capture" : "add_quote";
     db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'added', ?, ?, ?, ?)")
       .run(id, stamp, plan.exact ? null : args.text, plan.text, actor, `${lead}: ${how}`);
@@ -706,6 +712,119 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     refreshSentences(db);
     return id;
   })();
+}
+
+/** A chapter of an EPUB has no page: its section is the place, kept in the comment, before the caller's. */
+function commentOf(plan: Plan, comment: string | null | undefined): string | null {
+  return [plan.section ? `Section: ${plan.section}` : null, comment?.trim() || null].filter(Boolean).join("\n\n") || null;
+}
+
+/** What add_quote keeps with an origin: the request, and where the words were found. */
+function originRaw(args: AddQuoteArgs, plan: Plan, requestId: string, source?: Record<string, unknown>): string {
+  return JSON.stringify({ request: { ...args, request_id: requestId }, ...(source ? { source } : {}), ...(plan.book ? { book: plan.book } : {}),
+    ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), ...(plan.anchor ? { anchor: plan.anchor } : {}),
+    ...(plan.restored ? { restored: { ...plan.restored, text: plan.text } } : {}) });
+}
+
+/** How a plan's words were checked, for the history. */
+function checkedHow(plan: Plan): string {
+  return plan.status === "verified"
+    ? plan.item ? `checked against the PDF of Zotero item ${plan.item.library}/${plan.item.key} (papers-mcp)${plan.exact ? "" : "; the wording is the paper's"}`
+    : `checked against Calibre book ${plan.book!.book_id}${plan.exact ? "" : "; the wording is the book's"}` : plan.note;
+}
+
+interface Extendable { id: number; work: number; text: string; comment: string | null; paper: boolean }
+
+/**
+ * The quote add_quote's extends names, when an agent may lengthen it: a verified quote an agent saved, that no person
+ * has edited or promoted (a person's quote, or one a person approved, changes only by their hand: propose_quote_fix).
+ */
+function extendable(db: DB, id: number, origin: string, reader = false): Extendable {
+  if (origin !== ORIGIN || reader) throw new ToolError("Only an agent's add_quote lengthens a saved quote (extends). Nothing was saved.", { error: "bad-request" });
+  if (!Number.isInteger(id) || id < 1) throw new ToolError("extends is a quote's number. Nothing was saved.", { error: "bad-request" });
+  const q = extendRow(db, id);
+  if (!q) throw new ToolError(`There's no quote ${id}. Nothing was saved.`, { error: "bad-request" });
+  refuseUnlessExtendable(q, "Nothing was saved");
+  const anchor = currentAnchor(db, id);
+  return { id, work: q.work_id, text: q.text, comment: q.comment, paper: Boolean(anchor?.zotero) };
+}
+
+type ExtendRow = { id: number; kind: string; work_id: number; text: string; comment: string | null; status: string; edited: number; provenance: string | null; promoted: number };
+
+const extendRow = (db: DB, id: number) => db.prepare(`SELECT q.id, q.kind, q.work_id, q.text, q.comment, q.status, q.edited, q.provenance,
+  COALESCE(${PROMOTED}, 0) AS promoted FROM quotes q WHERE q.id = ?`).get(id) as ExtendRow | undefined;
+
+/** Throws not-extendable unless an agent may lengthen the quote; checked before corpus-mcp is asked, and again as it's saved. */
+function refuseUnlessExtendable(q: ExtendRow, outcome: string): void {
+  const why = q.kind !== "quote" ? "is a note" : q.status !== "verified" ? "wasn't checked against its book or paper"
+    : readProvenance(q.provenance)?.generative !== true ? "wasn't saved by an agent" : q.edited ? "was edited by a person"
+    : q.promoted ? "was promoted to the public site by a person" : null;
+  if (why) throw new ToolError(`Quote ${q.id} ${why}, so add_quote can't lengthen it. ${outcome}. Save the longer passage without extends, say in its comment which quote it extends, and tell the owner.`, { error: "not-extendable" });
+}
+
+/** Whether `shorter` is a run of `longer`'s words: found whole, not starting or ending inside a word. Spacing doesn't count. */
+export function containsRun(longer: string, shorter: string): boolean {
+  const norm = (t: string) => t.replace(/\s+/g, " ").trim();
+  const [l, s] = [norm(longer), norm(shorter)];
+  if (!s) return false;
+  const word = /[\p{L}\p{N}]/u;
+  for (let at = l.indexOf(s); at >= 0; at = l.indexOf(s, at + 1)) {
+    if (!(at > 0 && word.test(l[at - 1]) && word.test(s[0])) && !(at + s.length < l.length && word.test(l[at + s.length]) && word.test(s[s.length - 1]))) return true;
+  }
+  return false;
+}
+
+/**
+ * Lengthens a saved quote in place (add_quote's extends): its text, place, and anchor become the new passage's, which
+ * holds its old words; its number, tags, comment (unless a new one is given), and history stay. A retry with the same
+ * request_id returns it.
+ */
+async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, requestId: string, actor: string, origin: string, source: CorpusClient | null): Promise<Record<string, unknown>> {
+  const nothing = (why: string, error = "not-extendable") => { throw new ToolError(`${why} Nothing was saved; quote ${e.id} is unchanged.`, { error }); };
+  if (plan.status !== "verified") nothing(`The new text couldn't be checked against the book or paper (${plan.note.replace(/\.$/, "")}), and a lengthened quote must be.`);
+  if (plan.work !== e.work) nothing(`The new text was found in another work than quote ${e.id}'s.`);
+  if (Boolean(plan.item) !== e.paper) nothing(`The new text was checked against ${plan.item ? "a paper (papers-mcp)" : "a Calibre book (corpus-mcp)"}, but quote ${e.id} is anchored in ${e.paper ? "a paper" : "a Calibre book"}.`);
+  const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+  if (same(plan.text, e.text)) return { saved: false, reason: `Quote ${e.id} already has these words.`, ...sourceOf(db, e.id), quote: getQuote(db, e.id) };
+  if (!containsRun(plan.text, e.text)) nothing(`Quote ${e.id}'s words aren't a run of the new text, so it isn't a lengthening of that quote. Save the passage on its own instead.`);
+  // The key is the first 120 letters: the whole text decides.
+  const other = (db.prepare("SELECT id, text FROM quotes WHERE work_id = ? AND text_key = ? AND id != ?").all(plan.work, quoteKey(plan.text), e.id) as { id: number; text: string }[])
+    .find((q) => same(q.text, plan.text))?.id;
+  if (other !== undefined) return { saved: false, reason: `Quote ${other} already has the longer text; cite it instead of quote ${e.id}.`, ...sourceOf(db, other), quote: getQuote(db, other) };
+
+  const stamp = now();
+  db.transaction(() => {
+    // A person may have edited or promoted it while corpus-mcp was checking the words.
+    const now_ = extendRow(db, e.id);
+    if (!now_) nothing(`Quote ${e.id} was deleted while the new text was being checked.`);
+    refuseUnlessExtendable(now_!, `Nothing was saved; quote ${e.id} is unchanged`);
+    const q = db.prepare("SELECT text, comment, flags FROM quotes WHERE id = ?").get(e.id) as { text: string; comment: string | null; flags: string };
+    if (q.text !== e.text) nothing(`Quote ${e.id} changed while the new text was being checked.`);
+    const kept = (JSON.parse(q.flags) as string[]).filter((f) => f !== "no_locator" && f !== ANCHOR_MISSING && f !== ANCHOR_LOST);
+    const flags = [...kept, ...(plan.locator ? [] : ["no_locator"]), ...(plan.anchor ? [ANCHOR_MISSING] : [])];
+    // The comment the agent gave before, without the section line the old place put in front of it.
+    const own = args.comment !== undefined ? args.comment : (q.comment ?? "").replace(/^Section: [^\n]*(\n\n)?/, "");
+    const comment = commentOf(plan, own);
+    db.prepare(`UPDATE quotes SET text = ?, text_key = ?, locator_kind = ?, locator = ?, comment = ?, flags = ?, sentence = NULL, updated_at = ?, updated_by = ? WHERE id = ?`)
+      .run(plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, comment, JSON.stringify(flags), stamp, actor, e.id);
+    db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, version, raw, imported_at) VALUES (?, ?, ?, NULL, ?, ?)").run(origin, requestId, e.id, originRaw(args, plan, requestId), stamp);
+    if (plan.book) keepCalibreBook(db, plan.book, stamp);
+    for (const tag of new Set((args.tags ?? []).map((t) => t.trim()).filter(Boolean))) {
+      db.prepare("INSERT OR IGNORE INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, ?, ?, ?)").run(e.id, tag, conceptOf(db, tag), origin);
+    }
+    db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'extended', ?, ?, ?, ?)")
+      .run(e.id, stamp, e.text, plan.text, actor, `add_quote extends: the longer passage it belongs to, ${checkedHow(plan)}`);
+    db.prepare("UPDATE quotes_fts SET text = ?, comment = ?, tags = (SELECT group_concat(tag, ' ') FROM quote_tags WHERE quote_id = ?) WHERE rowid = ?").run(plan.text, comment ?? "", e.id, e.id);
+    refreshSentences(db);
+  })();
+  const warnings: string[] = [];
+  let anchored = false;
+  if (plan.anchor && source) {
+    anchored = await postAnchor(db, source, e.id, plan.anchor, hintOf(args));
+    if (!anchored) warnings.push(`${source.name ?? "corpus-mcp"} didn't store the new anchor; the quote is flagged anchor_missing and the next import posts it again.`);
+  }
+  if (!plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
+  return { saved: true, extended: e.id, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, e.id) };
 }
 
 function takeOver(db: DB, id: number, args: AddQuoteArgs, plan: Plan, requestId: string, actor: string, origin: string, raw: string, stamp: string): { takenOver: number } {
@@ -738,7 +857,7 @@ async function postAnchor(db: DB, corpus: CorpusClient, id: number, anchor: Reco
       // A stale anchor was verified again: keep the one corpus-mcp took, so the sentence check (and a later relabel) reads it.
       if (current !== anchor) {
         const origin = db.prepare(`SELECT rowid, raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
-          AND json_extract(raw, '$.anchor') IS NOT NULL ORDER BY imported_at DESC LIMIT 1`).get(id) as { rowid: number; raw: string } | undefined;
+          AND json_extract(raw, '$.anchor') IS NOT NULL ORDER BY imported_at DESC, rowid DESC LIMIT 1`).get(id) as { rowid: number; raw: string } | undefined;
         if (origin) db.prepare("UPDATE quote_origins SET raw = ? WHERE rowid = ?").run(JSON.stringify({ ...JSON.parse(origin.raw), anchor: current }), origin.rowid);
         refreshSentences(db);
       }
@@ -772,7 +891,9 @@ function anchorBook(anchor: Record<string, unknown>): string {
 
 /** Posts the anchors of quotes flagged anchor_missing again, those this client keeps (a paper's or a book's). Run after each import. */
 export async function retryAnchors(db: DB, corpus: CorpusClient): Promise<{ tried: number; stored: number }> {
-  const rows = (db.prepare(`SELECT q.id, o.raw FROM quotes q JOIN quote_origins o ON o.quote_id = q.id AND o.kind IN ('agent', 'corpus')
+  // Each quote's newest anchor only: a lengthened quote (add_quote's extends) keeps its old origin, whose anchor is stale.
+  const rows = (db.prepare(`SELECT q.id, o.raw FROM quotes q JOIN quote_origins o ON o.rowid = (SELECT o2.rowid FROM quote_origins o2 WHERE o2.quote_id = q.id
+      AND o2.kind IN ('agent', 'corpus') AND json_extract(o2.raw, '$.anchor') IS NOT NULL ORDER BY o2.imported_at DESC, o2.rowid DESC LIMIT 1)
     WHERE EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = ?)`).all(ANCHOR_MISSING) as { id: number; raw: string }[])
     .filter((r) => keepsAnchor(corpus, (JSON.parse(r.raw) as { anchor?: unknown }).anchor));
   let stored = 0;
@@ -866,7 +987,7 @@ export async function followAnchors(db: DB, corpus: CorpusClient): Promise<{ rea
       for (const c of page.changes) {
         counts.read++;
         const origin = db.prepare(`SELECT o.rowid, o.raw FROM quote_origins o JOIN quotes q ON q.id = o.quote_id WHERE o.quote_id = ? AND o.kind IN ('agent', 'corpus')
-          AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC LIMIT 1`).get(c.quote_id) as { rowid: number; raw: string } | undefined;
+          AND json_extract(o.raw, '$.anchor') IS NOT NULL ORDER BY o.imported_at DESC, o.rowid DESC LIMIT 1`).get(c.quote_id) as { rowid: number; raw: string } | undefined;
         if (!origin || c.kind === "deleted") continue;
         // A quote whose anchor the other service keeps (a book's, or a paper's) isn't this feed's to change.
         if (!keepsAnchor(corpus, (JSON.parse(origin.raw) as { anchor?: unknown }).anchor)) continue;
@@ -1035,7 +1156,7 @@ export async function fillPageLocators(db: DB, corpus: CorpusClient | null, o: {
   const rows = db.prepare(`SELECT q.id, q.locator, q.edited, o.raw FROM quotes q JOIN quote_origins o ON o.quote_id = q.id
     WHERE o.kind IN ('agent', 'corpus') AND q.status = 'verified' AND q.locator_kind = 'page' AND q.locator IS NOT NULL
       AND json_extract(o.raw, '$.anchor') IS NOT NULL
-    ORDER BY q.id, o.imported_at DESC`).all() as { id: number; locator: string; edited: number; raw: string }[];
+    ORDER BY q.id, o.imported_at DESC, o.rowid DESC`).all() as { id: number; locator: string; edited: number; raw: string }[];
   const fixes: PageFix[] = [];
   const seen = new Set<number>();
   for (const r of rows) {

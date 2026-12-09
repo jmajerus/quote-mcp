@@ -165,7 +165,7 @@ export function proposeFix(db: DB, args: ProposeArgs, actor: string) {
       if (q.kind === "note") throw new ToolError(`${args.id} is a note, with no quoted text.`);
       if (!text) throw new ToolError("The proposed text is empty.");
       if (text.length > MAX_TEXT) throw new ToolError(`The proposed text is ${text.length} characters; the limit is ${MAX_TEXT}.`);
-      if (q.status === "verified") throw new ToolError(`${args.id} was checked against its Calibre book, so its text is the book's. To quote a different passage, save it with add_quote.`);
+      if (q.status === "verified") throw new ToolError(`${args.id} was checked against its Calibre book, so its text is the book's. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
       if (text !== now_.text) change.text = text;
     }
     if (args.page_label !== undefined) {

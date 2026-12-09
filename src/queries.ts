@@ -364,11 +364,12 @@ export function getQuote(db: DB, id: number) {
 /** The quote with a CSL JSON item for its work and a locator, ready for Pandoc or a reference manager. */
 /**
  * The Calibre book a quote was checked against, and where in it, as corpus-mcp's verify answered (kept in the
- * origin of a quote saved by add_quote, or taken from corpus-mcp); null for any other quote.
+ * origin of a quote saved by add_quote, or taken from corpus-mcp); null for any other quote. When a quote has several such origins
+ * (one add_quote lengthened), the newest one is used.
  */
 export function calibreSource(db: DB, id: number): { book: Record<string, unknown>; position: { section: string | null; page_label: string | null; file_page: number | null } | null } | null {
   const raw = db.prepare(`SELECT raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
-    AND json_extract(raw, '$.book') IS NOT NULL ORDER BY imported_at LIMIT 1`).pluck().get(id) as string | undefined;
+    AND json_extract(raw, '$.book') IS NOT NULL ORDER BY imported_at DESC, rowid DESC LIMIT 1`).pluck().get(id) as string | undefined;
   if (!raw) return null;
   const r = JSON.parse(raw) as { book: Record<string, unknown>; position?: { section: string | null; page_label: string | null; file_page?: number | null } };
   if (!r.position) return { book: r.book, position: null };
@@ -382,7 +383,7 @@ export function calibreSource(db: DB, id: number): { book: Record<string, unknow
 /** The newest anchor kept with a quote's origins (followAnchors updates it from corpus-mcp's changes), or null. */
 export function currentAnchor(db: DB, id: number): { start_page?: number; section?: string | null; [field: string]: unknown } | null {
   const raw = db.prepare(`SELECT json_extract(raw, '$.anchor') FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
-    AND json_extract(raw, '$.anchor') IS NOT NULL ORDER BY imported_at DESC LIMIT 1`).pluck().get(id) as string | undefined;
+    AND json_extract(raw, '$.anchor') IS NOT NULL ORDER BY imported_at DESC, rowid DESC LIMIT 1`).pluck().get(id) as string | undefined;
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
 }
 
