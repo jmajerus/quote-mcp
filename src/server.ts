@@ -16,6 +16,7 @@ import { faviconBytes } from "./favicon.js";
 import { serveMap } from "./map.js";
 import type { DrainStatus } from "./drain.js";
 import type { Published } from "./published.js";
+import type { SiteView } from "./published-sqlite.js";
 import type { TermSyncStatus } from "./terminology.js";
 import { type ConceptSet, currentSets } from "./sets.js";
 import { isSitePath, renderSite } from "./site.js";
@@ -48,6 +49,8 @@ export interface ServeOptions {
   sets?: ConceptSet[];
   /** The public snapshot, reread when it's rebuilt; without it (QUOTE_PUBLIC=none), / redirects to /admin. */
   snapshot?: () => Promise<Published | null>;
+  /** What the snapshot shows, for the admin pages' public labels (src/published-sqlite.ts snapshotSite). */
+  site?: () => SiteView | null;
   /** The drain that keeps the snapshot's replica in D1 in step (src/drain.ts), for /health. */
   replica?: () => DrainStatus;
   /** holdings-mcp, whose worklist items waiting for quote-mcp the admin pages show (src/holdings-worklist.ts); without it, none are. */
@@ -329,7 +332,7 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         const waiting = waits ? await waitingForQuotes(db, options.holdings!.baseUrl) : null;
         let html: string | null;
         try {
-          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting);
+          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting, options.site?.());
         } catch (error) {
           if (!(error instanceof ToolError)) throw error;
           res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(error.message);

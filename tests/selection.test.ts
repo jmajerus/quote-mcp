@@ -5,11 +5,12 @@ import Database from "better-sqlite3";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import type { DB } from "../src/db.js";
 import { readIntro } from "../src/intro.js";
+import { snapshotSite } from "../src/published-sqlite.js";
 import { stamp } from "../src/provenance.js";
 import { getQuote, searchQuotes } from "../src/queries.js";
 import { promote, publicChoice, refreshSentences, sentenceBounds } from "../src/selection.js";
 import { buildSnapshot } from "../src/snapshot.js";
-import { renderAdmin, savePromotion } from "../src/web.js";
+import { publicLabel, renderAdmin, savePromotion } from "../src/web.js";
 import { makeStore } from "./fixture.js";
 
 describe("sentenceBounds", () => {
@@ -111,11 +112,11 @@ describe("the public site's choice", () => {
   it("shows the choice on the admin page, and promotes from its button under the signed-in person", () => {
     const id = addQuote("having become literally blind", true);
     let html = renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())!;
-    expect(html).toMatch(/Not shown: Saved by a generative agent/);
+    expect(html).toMatch(/<span class="kind held">private · saved by an agent<\/span> Saved by a generative agent/);
     expect(html).toContain(`action="/admin/quotes/${id}/promote"><button>Promote</button>`);
     expect(savePromotion(db, `/admin/quotes/${id}/promote`, new URLSearchParams(), "owner@example.com")).toEqual({ redirect: `/admin/quotes/${id}` });
     html = renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())!;
-    expect(html).toMatch(/Shown: Promoted by owner@example.com/);
+    expect(html).toMatch(/<span class="kind">promoted<\/span> Promoted by owner@example.com/);
     expect(html).toContain("Take back</button>");
     savePromotion(db, `/admin/quotes/${id}/promote`, new URLSearchParams({ undo: "1" }), "owner@example.com");
     expect(publicChoice(db, id).shown).toBe(false);
@@ -169,7 +170,7 @@ describe("the public site's choice", () => {
     expect(renderAdmin(db, `/admin/quotes/${tagged}`, new URLSearchParams())).not.toContain("<button>Promote</button>");
 
     const all = renderAdmin(db, "/admin/quotes", new URLSearchParams({ public: "hidden" }))!;
-    expect(all).toContain("private: tagged</span>");
+    expect(all).toContain("private · tagged private</span>");
     expect(all).toContain('<span class="status"><span class="kind" title="Saved by a generative agent">agent</span><span class="kind held"');
     // Promoted, an agent's record still says an agent saved it, and that a person promoted it.
     promote(db, agents, "owner@example.com");
@@ -192,5 +193,41 @@ describe("the public site's choice", () => {
     expect(html).not.toContain(`href="/admin/quotes/${persons}"`);
     expect(html).toContain('<input name="tag" placeholder="Tag" value="blindness"');
     expect(html).toContain('<input type="radio" name="public" value="hidden" checked> Private');
+  });
+});
+
+describe("the admin's public labels", () => {
+  it("say what the built site shows, what changes at the next build, and tint only what the site shows with its words", () => {
+    const person = addQuote("Collaboration consists in generating possibility.", false);
+    const agent = addQuote("having become literally blind", true);
+    const promoted = addQuote("Dante appears as blind.", true);
+    promote(db, promoted, "owner@example.com");
+    const note = addQuote("A thought of my own.", false);
+    db.prepare("UPDATE quotes SET kind = 'note', comment = text WHERE id = ?").run(note);
+    const file = path.join(dir, `labels-${built++}.db`);
+    const build = (level: "quotes" | "catalogue") => buildSnapshot(db, { level, notes: false, intro: readIntro("# Quotes"), collections: {}, sets: [], maps: [] }, file);
+    build("quotes");
+    const site = snapshotSite(file);
+    const label = (id: number) => publicLabel(db.prepare("SELECT id, kind, status FROM quotes WHERE id = ?").get(id) as { id: number; kind: string; status: string }, publicChoice(db, id), site());
+
+    expect(label(person)).toMatchObject({ label: "public", private: false, tint: true });
+    expect(label(promoted)).toMatchObject({ label: "public · promoted", tint: true });
+    expect(label(agent)).toMatchObject({ label: "private · saved by an agent", private: true, tint: false });
+    expect(label(note)).toMatchObject({ label: "private · a note: the site doesn't share notes", title: expect.stringMatching(/doesn't share notes/) });
+
+    // Changes since the build: tagged private leaves, a promotion joins, and each says when the site was built.
+    db.prepare("INSERT INTO quote_tags (quote_id, tag, origin) VALUES (?, 'private', 'manual')").run(person);
+    promote(db, agent, "owner@example.com");
+    expect(label(person)).toMatchObject({ label: "public · leaves at the next build: tagged private", tint: true, title: expect.stringMatching(/The public site was built/) });
+    expect(label(agent)).toMatchObject({ label: "private · promoted: joins at the next build", private: true, tint: false });
+    const list = renderAdmin(db, "/admin/quotes", new URLSearchParams(), [], null, site())!;
+    expect(list).toContain('<div class="result public">');
+    expect(list).toContain("private · promoted: joins at the next build</span>");
+
+    // After the build they settle; at the catalogue level nothing is tinted.
+    build("catalogue");
+    expect(label(person)).toMatchObject({ label: "private · tagged private" });
+    expect(label(agent)).toMatchObject({ label: "public · promoted", tint: false });
+    expect(renderAdmin(db, "/admin/quotes", new URLSearchParams(), [], null, site())).not.toContain('class="result public"');
   });
 });

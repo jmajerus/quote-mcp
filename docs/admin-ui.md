@@ -25,10 +25,15 @@ read, one line says so and the rest of the page is unchanged. holdings-mcp is re
 [public site](#a-quote-or-note) shows the record (**Public site**: **All**, **Public**, or **Private**, as the quote's **Public site** row decides). **Private**
 takes in every record the site holds back. Each result's last line lists its concepts, then its other tags, then its flags, and at the far right two badges. **agent**
 says a generative agent saved it (its number is G874 rather than #874), and stays when the record is promoted. The other
-badge gives the public status: **promoted** once a person has promoted it, or **private** with why: **private: tagged**
-(tagged `private`; see [Tagged private](public-site.md#tagged-private)), **private: part of a sentence** (and no person
-saved it), **private: not yet checked** (its text or anchor just changed, and the next import checks it), or just
-**private** beside **agent**. Hover over a badge for the whole reason. Promoting can't override the `private` tag, so a tagged record has no **Promote** button. A concept search
+badge gives the public status in the words papers-mcp's Quotes page and corpus-mcp's Reader use too: **public** (or
+**public · promoted** when a person promoted it), or **private ·** with why: **tagged private** (see
+[Tagged private](public-site.md#tagged-private)), **saved by an agent**, **part of a sentence** (and no person saved it),
+**not yet checked** (its text or anchor just changed, and the next import checks it), **a note: the site doesn't share
+notes**, or **couldn't be read** (unparsed). The badge says what the built public site shows; when the store has changed
+since, it says what the next build does: **public · leaves at the next build:** with why, or **private · joins at the
+next build** (**private · promoted: joins at the next build** after a promotion). A record the site shows with its words
+(the `quotes` level) is shaded. With no public site (`QUOTE_PUBLIC=none`) only the reasons and **promoted** show. Hover
+over a badge for the whole reason. Promoting can't override the `private` tag, so a tagged record has no **Promote** button. A concept search
 includes that concept. **Include** starts with **exact** on. Narrower, broader, related, and opposite
 stay off until checked, and **exact** can be turned off so the named concept drops out. Narrower and
 broader follow the whole chain. Related and opposite add the concepts one step away. The **Tag** box takes a tag as it's written on the quote (a tag chip
