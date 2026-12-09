@@ -270,7 +270,7 @@ function publicRow(q: { id: number; kind: string; status: string }, p: PublicCho
   const button = (undo: boolean, label: string) => `<form class="accept" method="post" action="/admin/quotes/${id}/promote">${undo ? '<input type="hidden" name="undo" value="1">' : ""}<button>${label}</button></form>`;
   // Promoting can't override the private tag, so a tagged record is offered no button (only Take back for an old promotion).
   const action = p.promoted ? button(true, "Take back") : p.shown || p.held === "tagged" ? "" : button(false, "Promote");
-  const label = l ? `<span class="kind${l.private ? " held" : ""}">${esc(l.label)}</span> ` : "";
+  const label = l ? `<span class="kind${l.private ? " held" : ""}" title="${esc(l.title)}">${esc(l.label)}</span> ` : "";
   return `${label}${esc(l?.title ?? p.reason)}${p.promoted ? ` (${esc(p.promoted.at.slice(0, 10))})` : ""} ${action}`;
 }
 

@@ -112,11 +112,11 @@ describe("the public site's choice", () => {
   it("shows the choice on the admin page, and promotes from its button under the signed-in person", () => {
     const id = addQuote("having become literally blind", true);
     let html = renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())!;
-    expect(html).toMatch(/<span class="kind held">private · saved by an agent<\/span> Saved by a generative agent/);
+    expect(html).toMatch(/<span class="kind held" title="Saved by a generative agent[^"]*">private · saved by an agent<\/span> Saved by a generative agent/);
     expect(html).toContain(`action="/admin/quotes/${id}/promote"><button>Promote</button>`);
     expect(savePromotion(db, `/admin/quotes/${id}/promote`, new URLSearchParams(), "owner@example.com")).toEqual({ redirect: `/admin/quotes/${id}` });
     html = renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())!;
-    expect(html).toMatch(/<span class="kind">promoted<\/span> Promoted by owner@example.com/);
+    expect(html).toMatch(/<span class="kind" title="Promoted by owner@example.com.">promoted<\/span> Promoted by owner@example.com/);
     expect(html).toContain("Take back</button>");
     savePromotion(db, `/admin/quotes/${id}/promote`, new URLSearchParams({ undo: "1" }), "owner@example.com");
     expect(publicChoice(db, id).shown).toBe(false);
