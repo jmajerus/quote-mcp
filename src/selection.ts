@@ -94,7 +94,8 @@ export interface PublicChoice {
 
 /** The provenance stamp's generative: 1, 0, or NULL when nothing says. */
 const GENERATIVE = "(CASE WHEN json_valid(q.provenance) AND json_extract(q.provenance, '$.v') = 1 THEN json_extract(q.provenance, '$.generative') END)";
-const PROMOTED = `(SELECT h.kind FROM history h WHERE h.quote_id = q.id AND h.kind IN ('promoted', 'unpromoted') ORDER BY h.id DESC LIMIT 1) = 'promoted'`;
+/** Whether a person promoted the record q (and hasn't taken it back); NULL when there's no promotion in its history. */
+export const PROMOTED = `(SELECT h.kind FROM history h WHERE h.quote_id = q.id AND h.kind IN ('promoted', 'unpromoted') ORDER BY h.id DESC LIMIT 1) = 'promoted'`;
 
 /** Why the record q is held back ('tagged', 'agent', 'fragment', or 'unchecked'), or NULL when the public site shows it. */
 export const HELD_SQL = `(CASE
