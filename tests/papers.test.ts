@@ -221,7 +221,7 @@ describe("papers-mcp's reader route", () => {
       const listed = (await (await fetch(`${s.base}?item=zotero:${PRIMARY}/${KEY}`)).json()) as { quotes: { id: number; public: unknown }[] };
       expect(listed.quotes.map((q) => q.id)).toEqual([answer.quote.id, lan.quote.id]);
       // No public snapshot here, so nothing is shown; a person's quote isn't held back.
-      expect(listed.quotes[0].public).toMatchObject({ shown: false });
+      expect(listed.quotes[0].public).toMatchObject({ shown: false, promoted: false });
       // The reader saves only a Zotero item's words.
       expect((await s.post({ work: "main:42", text: "Anything" })).status).toBe(400);
     } finally {

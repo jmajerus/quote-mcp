@@ -56,13 +56,16 @@ describe("/api/papers/public", () => {
       expect(answer.site).toBe("quotes");
       expect(answer.site_built_at).toMatch(/^\d{4}-\d\d-\d\dT/);
       // Sorted, once each, and an id with no quote here left out.
-      expect(answer.quotes).toEqual([{ quote_id: person, shown: true, held: null }, { quote_id: agent, shown: false, held: "agent" }]);
+      expect(answer.quotes).toEqual([{ quote_id: person, shown: true, held: null, promoted: false }, { quote_id: agent, shown: false, held: "agent", promoted: false }]);
 
       // A promotion counts in the store at once, and on the site at the next build.
       promote(db, agent, "jo");
-      expect((await (await fetch(`${s.base}?ids=${agent}`)).json())).toMatchObject({ quotes: [{ quote_id: agent, shown: false, held: null }] });
+      expect((await (await fetch(`${s.base}?ids=${agent}`)).json())).toMatchObject({ quotes: [{ quote_id: agent, shown: false, held: null, promoted: true }] });
       build(file);
-      expect((await (await fetch(`${s.base}?ids=${agent}`)).json())).toMatchObject({ quotes: [{ quote_id: agent, shown: true, held: null }] });
+      expect((await (await fetch(`${s.base}?ids=${agent}`)).json())).toMatchObject({ quotes: [{ quote_id: agent, shown: true, held: null, promoted: true }] });
+      // Taken back: held again, and no longer promoted.
+      promote(db, agent, "jo", { undo: true });
+      expect((await (await fetch(`${s.base}?ids=${agent}`)).json())).toMatchObject({ quotes: [{ quote_id: agent, shown: true, held: "agent", promoted: false }] });
     } finally {
       await s.close();
     }
@@ -89,7 +92,7 @@ describe("/api/papers/public", () => {
     const person = addQuote("Collaboration is a practice.", false);
     const s = await serve(path.join(dir, "never-built.db"));
     try {
-      expect(await (await s.post({ ids: [person] })).json()).toEqual({ site: "none", site_built_at: null, quotes: [{ quote_id: person, shown: false, held: null }] });
+      expect(await (await s.post({ ids: [person] })).json()).toEqual({ site: "none", site_built_at: null, quotes: [{ quote_id: person, shown: false, held: null, promoted: false }] });
       for (const body of [{}, { ids: "1,2" }, { ids: [1, -2] }, { ids: [1.5] }, [1, 2]]) expect((await s.post(body)).status).toBe(400);
       expect((await fetch(`${s.base}?ids=1,x`)).status).toBe(400);
       expect((await fetch(s.base, { method: "POST", body: "{}" })).status).toBe(415);

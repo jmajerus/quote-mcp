@@ -6,7 +6,7 @@ import type { Capture } from "./mcp.js";
 import { visible } from "./public.js";
 import type { Published } from "./published.js";
 import { locatorText } from "./queries.js";
-import { HELD_SQL, type Held } from "./selection.js";
+import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
 
 /**
  * Routes for corpus-mcp's book reader, on the LAN only (docs/dev-briefs/holdings-and-quotes.md; corpus-mcp's
@@ -39,15 +39,15 @@ import { HELD_SQL, type Held } from "./selection.js";
  * Whether the public site shows each quote, for papers-mcp's admin Quotes page (every anchored quote at once):
  *
  *   POST /api/papers/public  { ids: [917, 912, …] }    (GET /api/papers/public?ids=917,912 for a short list)
- *        → { site, site_built_at, quotes: [{ quote_id, shown, held }] }
+ *        → { site, site_built_at, quotes: [{ quote_id, shown, held, promoted }] }
  *        site is the public snapshot's level: "quotes" (words shown), "catalogue" (works listed, no words), or "none"
  *        (no site, or no snapshot built yet); site_built_at is when the snapshot was built, or null. shown is whether
  *        the quote is in that snapshot, so it holds as of site_built_at. held is why the store holds it back now
  *        (src/selection.ts: tagged, agent, fragment, unchecked; or note, a note while the site doesn't share notes,
  *        and unparsed, a quote the import couldn't read), or null; a shown quote with a held reason, or an unshown
- *        one with none, changes at the next rebuild. An id with no quote here is left out of quotes.
+ *        one with none, changes at the next rebuild. promoted is whether a person promoted it (src/selection.ts), now. An id with no quote here is left out of quotes.
  *
- * GET /api/papers/quotes gives the same { shown, held } as public on each quote.
+ * GET /api/papers/quotes gives the same { shown, held, promoted } as public on each quote.
  */
 
 const MAX_BODY = 64 * 1024;
@@ -97,7 +97,7 @@ function readerQuotes(db: DB, where: string, params: Record<string, string>) {
 }
 
 /** A quote's public status: in the built snapshot or not, and what holds it back in the store now. */
-export interface PublicStatus { quote_id: number; shown: boolean; held: StatusHeld | null }
+export interface PublicStatus { quote_id: number; shown: boolean; held: StatusHeld | null; promoted: boolean }
 
 /**
  * Why a record is held back: src/selection.ts's reasons, or one the site's rules give whatever a person does (src/public.ts):
@@ -110,14 +110,15 @@ export async function publicStatus(db: DB, ids: number[], snapshot: Published | 
   const json = JSON.stringify([...new Set(ids)]);
   // The snapshot's own rules, so a null held means the next build shows it.
   const rules = visible({ level: snapshot?.level ?? "catalogue", notes: snapshot?.notes ?? false });
-  const rows = db.prepare(`SELECT q.id, COALESCE(${HELD_SQL}, CASE WHEN NOT ${rules} THEN (CASE q.kind WHEN 'note' THEN 'note' ELSE 'unparsed' END) END) AS held
-    FROM json_each(?) j JOIN quotes q ON q.id = j.value ORDER BY q.id`).all(json) as { id: number; held: StatusHeld | null }[];
+  const rows = db.prepare(`SELECT q.id, COALESCE(${HELD_SQL}, CASE WHEN NOT ${rules} THEN (CASE q.kind WHEN 'note' THEN 'note' ELSE 'unparsed' END) END) AS held,
+      COALESCE(${PROMOTED}, 0) AS promoted
+    FROM json_each(?) j JOIN quotes q ON q.id = j.value ORDER BY q.id`).all(json) as { id: number; held: StatusHeld | null; promoted: number }[];
   const inSnapshot = new Set(snapshot && rows.length
     ? (await snapshot.store.all<{ id: number }>("SELECT r.id FROM json_each(?) j JOIN records r ON r.id = j.value WHERE r.kind = 'quote'", [json])).map((r) => r.id)
     : []);
   return {
     site: snapshot?.level ?? "none", site_built_at: snapshot?.builtAt || null,
-    quotes: rows.map((r): PublicStatus => ({ quote_id: r.id, shown: inSnapshot.has(r.id), held: r.held })),
+    quotes: rows.map((r): PublicStatus => ({ quote_id: r.id, shown: inSnapshot.has(r.id), held: r.held, promoted: r.promoted === 1 })),
   };
 }
 
@@ -204,7 +205,7 @@ export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, r
       if (!m) return send(res, 400, { error: "bad-request", message: "Send ?item=zotero:<library>/<key>, such as zotero:users/1/ABCD2345." });
       const answer = paperQuotes(db, m[1], m[2].toUpperCase());
       const status = new Map((await publicStatus(db, answer.quotes.map((q) => q.id), (await snapshot?.()) ?? null)).quotes.map((s) => [s.quote_id, s]));
-      return send(res, 200, { ...answer, quotes: answer.quotes.map((q) => ({ ...q, public: { shown: status.get(q.id)?.shown ?? false, held: status.get(q.id)?.held ?? null } })) });
+      return send(res, 200, { ...answer, quotes: answer.quotes.map((q) => ({ ...q, public: { shown: status.get(q.id)?.shown ?? false, held: status.get(q.id)?.held ?? null, promoted: status.get(q.id)?.promoted ?? false } })) });
     }
     if (req.method === "GET") {
       const book = url.searchParams.get("book")?.trim();
