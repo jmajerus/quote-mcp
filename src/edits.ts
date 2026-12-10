@@ -204,7 +204,7 @@ export function proposeFix(db: DB, args: ProposeArgs, actor: string) {
  * chapter_author, which asks a person to check the chapter author, is settled by a person setting it. A new text
  * is checked for suspect words again, so a corrected misspelling drops ocr_suspect.
  */
-function applyFields(db: DB, q: Record<string, unknown>, c: Fields & { comment?: string | null }, editor: string, stamp: string): void {
+export function applyFields(db: DB, q: Record<string, unknown>, c: Fields & { comment?: string | null }, editor: string, stamp: string): void {
   const id = q.id as number;
   let flags = JSON.parse(q.flags as string) as string[];
   if (c.text !== undefined) db.prepare("UPDATE quotes SET text = ?, text_key = ? WHERE id = ?").run(c.text, quoteKey(c.text), id);
@@ -364,7 +364,7 @@ export function fromBook(text: string, book: string): boolean {
  * put back letters its text lost (dropped ligatures: "Tis" stored, "This" printed), the printed reading it gave is the
  * book's too, so either reading passes.
  */
-function bookTexts(db: DB, id: number, current: string): string[] {
+export function bookTexts(db: DB, id: number, current: string): string[] {
   const raw = db.prepare(`SELECT raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
     AND json_extract(raw, '$.anchor.text') IS NOT NULL ORDER BY imported_at DESC, rowid DESC LIMIT 1`).pluck().get(id) as string | undefined;
   if (raw) {

@@ -47,6 +47,11 @@ export function quoteKey(text: string | null | undefined): string {
   return String(text ?? "").toLowerCase().replace(/[^a-z]+/g, "").slice(0, 120);
 }
 
+/** All of a text's letters and digits, in any script, without case, spacing, or punctuation: whether two texts are the same words. */
+export function lettersOf(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
 /** A concept label as a slug: "work-life balance" → "work-life-balance". */
 export function slugify(label: string): string {
   return label.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");

@@ -92,6 +92,18 @@ the ellipses are, so a changed or replaced word (`[Smith]` in place of `he`) is 
 against the passage as the book has it, so words you left out can be put back later. If the quote changed after you opened the form, the save is refused and the form shows it as it
 is now. A form posted from anywhere but these pages is refused.
 
+### Moving a quote's ends
+
+To lengthen a verified quote, or trim it, move its ends in corpus-mcp's or papers-mcp's Reader: click the highlight,
+choose **Adjust**, drag the handle at either end (or use the arrow keys), and save. The new words are checked against
+the book or paper. The quote keeps its number, tags, comment, and promotion; its page follows, unless you had set
+another; and its history keeps the words it had, under `adjusted`. It works on any verified quote, whoever saved it, and
+marks the quote edited, so agents no longer lengthen it.
+
+A quote with your own marks (brackets, emphasis, an ellipsis) can't be adjusted, because moving its ends would lose
+them: take them out first, then put them back. Trimming can affect a piece that already quotes the words you cut: it
+keeps its text, but a check of its quotes no longer finds those words. Nothing here tracks which pieces cite a quote.
+
 ## Capturing a quote
 
 `/admin/capture`: new quotes, spoken or marked on a scanned page. Choose the work first, by title, author,

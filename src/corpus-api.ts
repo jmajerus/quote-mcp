@@ -1,4 +1,5 @@
 import type http from "node:http";
+import { adjustQuote, type Ends, whyFixed } from "./adjust.js";
 import { addQuote, type AddQuoteArgs } from "./capture.js";
 import { ToolError } from "./common.js";
 import type { DB } from "./db.js";
@@ -14,7 +15,8 @@ import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
  * give it the quotes saved from one book, and save a selection as add_quote does.
  *
  *   GET  /api/corpus/quotes?book=<calibre_uuid or book_id>
- *        → { book, quotes: [{ id, kind, text, prose, note?, comment, tags, status, flags, locator, anchor, admin_path }] }
+ *        → { book, quotes: [{ id, kind, text, prose, note?, comment, tags, status, flags, locator, anchor, admin_path, not_adjustable }] }
+ *        not_adjustable says why the quote's ends can't be moved (src/adjust.ts), or is null.
  *   POST /api/corpus/quotes  { work, text, file_page?, page_label?, comment?, tags?, request_id?, by? }
  *        file_page is the reader's page: the 1-based position in the book's file (a number, or a string of one), where
  *        corpus-mcp starts looking. page_label is the number printed on the page. Each one given is checked against
@@ -25,6 +27,14 @@ import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
  *          422 { error: "no-match", message, closest, book } | { error: "ambiguous", books }
  *            | { error: "page-mismatch", message, given, found, book } | { error, message };
  *          502 { error: "corpus-unavailable" } when verify couldn't be reached
+ *
+ *   POST /api/corpus/quotes/<id>/adjust  { text, was, at?, request_id?, by? }    (and /api/papers/quotes/<id>/adjust)
+ *        Moves the ends of a saved quote, as a person does by dragging its highlight's handles (src/adjust.ts). text is
+ *        the words between the new ends; was, the words highlighted before; at, the new ends as the reader counts them:
+ *        { start_page, start_offset, end_page, end_offset }, pages from 1.
+ *        → 200 { saved: true, adjusted: id, anchored, warnings, quote, … }, or saved: false with a reason when there was
+ *          nothing to change; 422 { error, message }: no-match as above, not-adjustable, changed (since the page was
+ *          loaded), elsewhere (the words were found in another place), duplicate, too-long, no-quote; 502 and 503 as above
  *
  * The same for papers-mcp's reader (src/papers.ts), keyed by Zotero item:
  *
@@ -92,6 +102,7 @@ function readerQuotes(db: DB, where: string, params: Record<string, string>) {
       id: q.id, kind: q.kind, text: q.text, prose: q.text, ...(q.kind === "note" ? { note: q.comment } : {}),
       comment: q.comment, tags: JSON.parse(q.tags) as string[], status: q.status, flags: JSON.parse(q.flags) as string[],
       locator: locatorText(q.locator_kind, q.locator), anchor: (JSON.parse(q.raw) as { anchor?: unknown }).anchor ?? null, admin_path: `/admin/quotes/${q.id}`,
+      not_adjustable: whyFixed({ ...q, flags: JSON.parse(q.flags) as string[] }, q.raw),
     });
   }
   return quotes;
@@ -230,14 +241,52 @@ export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, r
     if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "bad-request", message: "Send application/json." });
     const { by, ...args } = quoteArgs(await readJson(req));
     const answer = await addQuote(capture.writer(), args, { corpus: capture.corpus, papers: capture.papers, primary: capture.primary, refreshZotero: capture.refreshZotero,
-      actor: `${reader}-mcp${by ? `:${by}` : ""}`, ...(reader === "papers" ? { papersReader: true } : {}),
+      actor: readerActor(reader, by), ...(reader === "papers" ? { papersReader: true } : {}),
       // A selection in a reader is a person's: stamped as one, by the person the reader names ("LAN" when it has none).
       reader: true, caller: { by: by && by.toLowerCase() !== "lan" ? by : "lan" } });
     return send(res, answer.saved ? 201 : 200, answer);
   } catch (error) {
-    if (!(error instanceof ToolError)) throw error;
-    const code = String(error.data?.error ?? "not-saved");
-    // data.message, when there is one, is the message without what the answer carries as data (the closest passages).
-    send(res, code === "bad-request" ? 400 : code === "corpus-unavailable" ? 502 : code === "papers-off" ? 503 : 422, { ...error.data, error: code, message: (error.data?.message as string | undefined) ?? error.message });
+    sendError(res, error);
+  }
+}
+
+/** A refusal as its status and body; any other error is thrown on. */
+function sendError(res: http.ServerResponse, error: unknown): void {
+  if (!(error instanceof ToolError)) throw error;
+  const code = String(error.data?.error ?? "not-saved");
+  // data.message, when there is one, is the message without what the answer carries as data (the closest passages).
+  send(res, code === "bad-request" ? 400 : code === "corpus-unavailable" ? 502 : code === "papers-off" ? 503 : 422, { ...error.data, error: code, message: (error.data?.message as string | undefined) ?? error.message });
+}
+
+/** Who a reader's request is from, for the history: the service, and the person it names. */
+const readerActor = (reader: "corpus" | "papers", by: string | undefined) => `${reader}-mcp${by ? `:${by}` : ""}`;
+
+/** The path of a reader's request to move a quote's ends: which reader, and the quote. */
+export const ADJUST_PATH = /^\/api\/(corpus|papers)\/quotes\/(\d{1,15})\/adjust$/;
+
+/** Answers POST /api/corpus/quotes/<id>/adjust, and papers'; the caller has checked the request came over the LAN. */
+export async function handleAdjust(capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, reader: "corpus" | "papers", id: number): Promise<void> {
+  try {
+    if (req.method !== "POST") {
+      res.writeHead(405, { allow: "POST", "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Method not allowed." }));
+      return;
+    }
+    if (!capture) return send(res, 503, { error: "no-capture", message: "Saving quotes isn't set up on this server." });
+    if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "bad-request", message: "Send application/json." });
+    const body = await readJson(req);
+    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    const bad = (message: string) => new ToolError(message, { error: "bad-request" });
+    const [text, was] = [str(b.text), str(b.was)];
+    if (!text?.trim() || !was?.trim()) throw bad("Send { text, was, at?, request_id?, by? }: the words between the new ends, and those highlighted before.");
+    const at = b.at ?? undefined;
+    const ends = ["start_page", "start_offset", "end_page", "end_offset"] as const;
+    if (at !== undefined && !(typeof at === "object" && ends.every((k, i) => Number.isSafeInteger((at as Ends)[k]) && (at as Ends)[k] >= (i % 2 ? 0 : 1)))) {
+      throw bad("at is { start_page, start_offset, end_page, end_offset }, pages from 1.");
+    }
+    const answer = await adjustQuote(capture.writer(), { id, text, was, at: at as Ends | undefined, request_id: str(b.request_id) },
+      { corpus: capture.corpus, papers: capture.papers, actor: readerActor(reader, str(b.by)?.trim()) });
+    send(res, 200, answer);
+  } catch (error) {
+    sendError(res, error);
   }
 }
