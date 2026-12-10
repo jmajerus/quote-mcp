@@ -624,7 +624,7 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (takenOver) return { saved: false, taken_over: true, reason: "The work already had these words; corpus-mcp's quote was joined to it.", anchored, warnings, ...sourceOf(db, id), book: plan.book, quote: getQuote(db, id) };
   if (plan.status === "verified" && !plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
   if (plan.status === "transcribed") warnings.push(plan.note);
-  const alike = quoteKey(plan.text) ? startsAlike(db, plan.work, plan.text).filter((q) => q.id !== id).map((q) => q.id) : [];
+  const alike = startsAlike(db, plan.work, plan.text, id);
   if (alike.length) warnings.push(`Quote ${alike.join(" and quote ")} of this work begins with the same words.${origin === ORIGIN && !o.reader ? " To lengthen a saved quote rather than save another, pass its number as extends." : ""}`);
   return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
 }
@@ -677,16 +677,33 @@ function alreadySaved(db: DB, origin: string, requestId: string, work?: number, 
   const byRequest = db.prepare("SELECT quote_id FROM quote_origins WHERE kind = ? AND ref = ?").pluck().get(origin, requestId) as number | undefined;
   if (byRequest !== undefined) return { saved: false, reason: "This request_id already saved this quote.", ...sourceOf(db, byRequest), quote: getQuote(db, byRequest) };
   if (work === undefined || text === undefined) return undefined;
-  // The key is the first 120 letters, which a longer passage shares with a saved quote it begins with: all the letters
-  // decide, against the quote as it is or as its source has it (a person may have added [brackets]).
-  const words = lettersOf(text);
-  const byWords = startsAlike(db, work, text).find((q) => [q.text, ...bookTexts(db, q.id, q.text)].some((t) => lettersOf(t) === words))?.id;
+  const byWords = sameWords(db, work, text);
   return byWords !== undefined ? { saved: false, reason: "The work already has this quote.", ...sourceOf(db, byWords), quote: getQuote(db, byWords) } : undefined;
 }
 
-/** The work's quotes that begin as these words do: their first 120 letters are the same. */
-function startsAlike(db: DB, work: number, text: string): { id: number; text: string }[] {
-  return db.prepare("SELECT id, text FROM quotes WHERE work_id = ? AND text_key = ? AND kind = 'quote' ORDER BY id").all(work, quoteKey(text)) as { id: number; text: string }[];
+/**
+ * The work's quotes that may begin as these words do, or these as they do, by their keys. A key is the first 120 letters
+ * from a to z, so one in another script is short or empty: a key that begins another counts, and the caller compares.
+ */
+function maybeAlike(db: DB, work: number, text: string): { id: number; text: string }[] {
+  return db.prepare(`SELECT id, text FROM quotes WHERE work_id = @work AND kind = 'quote'
+    AND (substr(@key, 1, length(text_key)) = text_key OR substr(text_key, 1, length(@key)) = @key) ORDER BY id`).all({ work, key: quoteKey(text) }) as { id: number; text: string }[];
+}
+
+/**
+ * The work's quote, other than `except`, that has these words, whatever their case, spacing, and punctuation; as the
+ * quote is, or as its source has it (a person may have added [brackets]).
+ */
+export function sameWords(db: DB, work: number, text: string, except?: number): number | undefined {
+  const words = lettersOf(text);
+  return maybeAlike(db, work, text).find((q) => q.id !== except && [q.text, ...bookTexts(db, q.id, q.text)].some((t) => lettersOf(t) === words))?.id;
+}
+
+/** The work's quotes, other than `except`, whose first 120 letters, in any script, are these words'. */
+function startsAlike(db: DB, work: number, text: string, except: number): number[] {
+  const start = (t: string) => Array.from(lettersOf(t)).slice(0, 120).join("");
+  const words = start(text);
+  return words ? maybeAlike(db, work, text).filter((q) => q.id !== except && start(q.text) === words).map((q) => q.id) : [];
 }
 
 /** Where corpus-mcp starts looking for a request's passage: its file_page, or the deprecated page's number. */
@@ -891,9 +908,7 @@ async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, req
   const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
   if (same(plan.text, e.text)) return { saved: false, reason: `Quote ${e.id} already has these words.`, ...sourceOf(db, e.id), quote: getQuote(db, e.id) };
   if (!containsRun(plan.text, e.text)) nothing(`Quote ${e.id}'s words aren't a run of the new text, so it isn't a lengthening of that quote. Save the passage on its own instead.`);
-  // The key is the first 120 letters: the whole text decides.
-  const other = (db.prepare("SELECT id, text FROM quotes WHERE work_id = ? AND text_key = ? AND id != ?").all(plan.work, quoteKey(plan.text), e.id) as { id: number; text: string }[])
-    .find((q) => same(q.text, plan.text))?.id;
+  const other = sameWords(db, plan.work, plan.text, e.id);
   if (other !== undefined) return { saved: false, reason: `Quote ${other} already has the longer text; cite it instead of quote ${e.id}.`, ...sourceOf(db, other), quote: getQuote(db, other) };
 
   const stamp = now();

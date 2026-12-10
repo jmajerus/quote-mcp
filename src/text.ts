@@ -47,9 +47,12 @@ export function quoteKey(text: string | null | undefined): string {
   return String(text ?? "").toLowerCase().replace(/[^a-z]+/g, "").slice(0, 120);
 }
 
-/** All of a text's letters and digits, in any script, without case, spacing, or punctuation: whether two texts are the same words. */
+/**
+ * All of a text's letters and digits, in any script, without case, spacing, or punctuation: whether two texts are the same
+ * words. Combining marks stay, being letters in some scripts (Devanagari's vowel signs: क, कि, and की are different).
+ */
 export function lettersOf(text: string): string {
-  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
 /** A concept label as a slug: "work-life balance" → "work-life-balance". */

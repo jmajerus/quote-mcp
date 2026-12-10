@@ -106,7 +106,7 @@ describe("moving a quote's ends", () => {
   it("refuses, changing nothing, when the words aren't found, are another quote's, or the page shown is out of date", async () => {
     await expect(move("Words the book hasn't.")).rejects.toThrow(/Not found/);
     const other = await save("Nothing else is so.");
-    await expect(move("Nothing else is so.")).rejects.toThrow(new RegExp(`Quote ${other} already has exactly these words`));
+    await expect(move("Nothing else is so.")).rejects.toThrow(new RegExp(`Quote ${other} already has these words`));
     await expect(move("recognizing how", { was: "Some other words" })).rejects.toThrow(/changed after this page was loaded/);
     await expect(move(" ")).rejects.toThrow(/no words/);
     await expect(move("x".repeat(2001))).rejects.toThrow(/the limit is 2000/);
@@ -115,6 +115,13 @@ describe("moving a quote's ends", () => {
     await expect(move("recognizing how")).rejects.toThrow(/couldn't be checked/);
     expect(getQuote(db, id)).toMatchObject({ text: QUOTE, edited: false, flags: [] });
     expect(db.prepare("SELECT COUNT(*) FROM quote_origins WHERE quote_id = ?").pluck().get(id)).toBe(1);
+  });
+
+  it("refuses another quote's words whatever their case or punctuation, but takes in or leaves out its own last stop", async () => {
+    const other = await save("Nothing else is so.");
+    await expect(move("nothing else is so")).rejects.toThrow(new RegExp(`Quote ${other} already has these words`));
+    expect(await move(QUOTE.slice(0, -1))).toMatchObject({ saved: true });
+    expect(await move(QUOTE, { was: QUOTE.slice(0, -1) })).toMatchObject({ saved: true, quote: { text: QUOTE } });
   });
 
   it("refuses when the quote changes while its words are being checked", async () => {
@@ -193,6 +200,24 @@ describe("POST /api/corpus/quotes/<id>/adjust", () => {
 });
 
 describe("a longer passage that begins as a saved quote does", () => {
+  it("is in any script, telling words apart by their combining marks", async () => {
+    const greek = "ἀρχή ".repeat(40).trim();
+    PAGES.push(`${greek} καὶ τέλος. ${greek} ADHD. की. कि.`);
+    try {
+      const at = { file_page: 3 };
+      const first = await save(greek, at);
+      for (const text of [`${greek} καὶ τέλος.`, `${greek} ADHD.`]) {
+        expect(await addQuote(db, { work: "main:7", text, ...at }, { corpus })).toMatchObject({ saved: true, warnings: [expect.stringMatching(new RegExp(`Quote ${first}\\b.*begins with the same words`))] });
+      }
+      const [ki, kii] = [await save("कि", at), await addQuote(db, { work: "main:7", text: "की", ...at }, { corpus })];
+      expect(kii).toMatchObject({ saved: true, warnings: [] });
+      expect((kii.quote as { id: number }).id).not.toBe(ki);
+      expect(await addQuote(db, { work: "main:7", text: "कि", ...at }, { corpus })).toMatchObject({ saved: false, quote: { id: ki } });
+    } finally {
+      PAGES.pop();
+    }
+  });
+
   it("is saved, not taken for the saved quote, with a note of the other", async () => {
     const start = "alienation ".repeat(15).trim();
     PAGES.push(`${start} sets us free. ${start} binds us.`);

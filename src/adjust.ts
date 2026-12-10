@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { type CorpusClient, MAX_QUOTE, addsMarks, anchorBook, checkedHow, commentOf, keepCalibreBook, originRaw, pageSpan, planQuote, postAnchor, sourceOf } from "./capture.js";
+import { type CorpusClient, MAX_QUOTE, addsMarks, anchorBook, checkedHow, commentOf, keepCalibreBook, originRaw, pageSpan, planQuote, postAnchor, sameWords, sourceOf } from "./capture.js";
 import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { applyFields } from "./edits.js";
 import { type PapersClient, isPaperAnchor } from "./papers.js";
 import { chapterLocator, currentAnchor, getQuote, locatorText } from "./queries.js";
-import { lettersOf, quoteKey } from "./text.js";
+import { lettersOf } from "./text.js";
 
 /**
  * Moving the ends of a saved quote, as a person does by dragging its highlight's handles in a Reader (corpus-mcp's and
@@ -109,10 +109,8 @@ export async function adjustQuote(db: DB, args: AdjustArgs, o: AdjustOptions): P
     const cur = rowOf(db, id);
     if (!cur || cur.text !== q.text) return changed();
     if (plan.work !== cur.work_id) refuse(`The new words were found in another work than quote ${id}'s.`, "not-adjustable");
-    // The key is the first 120 letters: the whole text decides.
-    const other = (db.prepare("SELECT id, text FROM quotes WHERE work_id = ? AND text_key = ? AND id != ? AND kind = 'quote'").all(cur.work_id, quoteKey(plan.text), id) as { id: number; text: string }[])
-      .find((r) => same(r.text, plan.text))?.id;
-    if (other !== undefined) refuse(`Quote ${other} already has exactly these words.`, "duplicate");
+    const other = sameWords(db, cur.work_id, plan.text, id);
+    if (other !== undefined) refuse(`Quote ${other} already has these words.`, "duplicate");
 
     const flags = (JSON.parse(cur.flags) as string[]).filter((f) => f !== "anchor_missing");
     db.prepare("UPDATE quotes SET flags = ? WHERE id = ?").run(JSON.stringify([...flags, "anchor_missing"]), id);
