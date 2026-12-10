@@ -86,6 +86,12 @@ longer text lengthens that quote in place, instead of saving a second copy besid
   (`propose_quote_fix`, which can add only a bracketed clarification to a verified quote).
 - The answer is `add_quote`'s, with `extended: <number>`. A retry with the same `request_id` returns the quote.
 
+`add_quote` takes words as already saved only when all of them are: a longer passage that begins as a saved quote does
+is saved as a quote of its own, with a warning naming the other.
+
+A person moves either end of any verified quote, to lengthen or trim it, in a Reader: see
+[Moving a quote's ends](admin-ui.md#moving-a-quotes-ends). No tool does that.
+
 ## A quote that reads alone
 
 A saved quote outlives the piece it was saved for, so it has to say what the author says without the page around it. A

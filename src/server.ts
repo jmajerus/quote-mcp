@@ -1,4 +1,4 @@
-import { handleCorpusQuotes, handlePublicStatus } from "./corpus-api.js";
+import { ADJUST_PATH, handleAdjust, handleCorpusQuotes, handlePublicStatus } from "./corpus-api.js";
 import { handleHoldingsCounts } from "./holdings.js";
 import type { Capture } from "./mcp.js";
 import { AccessError, authorizeRequest, requestAccessConfig, type RequestAccessConfig } from './http-access.js';
@@ -283,6 +283,12 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
         else if (url.pathname === "/api/papers/public") await handlePublicStatus(db, options.snapshot, req, res, url);
         else await handleCorpusQuotes(db, options.capture, req, res, url, url.pathname === "/api/papers/quotes" ? "papers" : "corpus", options.snapshot);
+        return;
+      }
+      const adjusting = ADJUST_PATH.exec(url.pathname);
+      if (adjusting) {
+        if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
+        else await handleAdjust(options.capture, req, res, adjusting[1] as "corpus" | "papers", Number(adjusting[2]));
         return;
       }
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {

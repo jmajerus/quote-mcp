@@ -223,6 +223,12 @@ routes serve it, on the LAN only (a 404 through Access), in `src/corpus-api.ts`:
   "ambiguous", books }`, a page that isn't where the passage is `422 { error:
   "page-mismatch", message, given, found, book }`, a bad body `400`, and
   corpus-mcp unreachable `502`.
+- `POST /api/corpus/quotes/<id>/adjust`: moves the ends of a saved quote, for
+  a person dragging its highlight's handles: `{ text, was, at?, request_id?,
+  by? }`, with the words between the new ends, the words highlighted before,
+  and where the new ends are. `src/corpus-api.ts` has its answers. Each quote
+  in the GET carries `not_adjustable`, why its ends can't be moved, or null.
+  papers-mcp's reader has the same at `/api/papers/quotes/<id>/adjust`.
 
 ## 3. Concept sets to terminology-mcp (holdings phase 5)
 
