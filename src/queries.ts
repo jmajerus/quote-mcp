@@ -5,7 +5,7 @@ import type { DB } from "./db.js";
 import { RELATION_LABEL, RELATION_TYPE, SEARCH_RELATIONS, ToolError, ftsQuery, relatedIds, type SearchRelation } from "./common.js";
 import type { ApiItem } from "./zotero.js";
 import { quoteLabel, readProvenance } from "./provenance.js";
-import { HELD_SQL, publicChoice } from "./selection.js";
+import { HELD_SQL, REFERS_BACK_SQL, publicChoice } from "./selection.js";
 
 export { RELATION_LABEL, SEARCH_RELATIONS, ToolError, ftsQuery, type SearchRelation };
 
@@ -283,7 +283,9 @@ export function searchQuotes(db: DB, args: SearchArgs) {
     params.workExact = asked;
     params.workExtra = `%Citation Key: ${asked}%`;
   }
-  if (args.flag) {
+  // refers_back isn't kept in quotes.flags: the sentence check finds it (src/selection.ts).
+  if (args.flag === REFERS_BACK) where.push(REFERS_BACK_SQL);
+  else if (args.flag) {
     where.push("EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = @flag)");
     params.flag = args.flag;
   }
@@ -546,8 +548,10 @@ export function listProposals(db: DB, args: { status?: "pending" | "accepted" | 
 
 // --- Worklists -----------------------------------------------------------------------------------
 
-export const QUEUES = ["unparsed", "ambiguous_works", "unmatched_works", "unresolved_tags", "no_locator", "ocr_suspect", "unbalanced_quotes", "commentary_mixed", "chapter_author", "kindle_locator", "title_tag_only", "compound_tag", "anchor_lost", "anchor_missing", "proposals"] as const;
+export const QUEUES = ["unparsed", "ambiguous_works", "unmatched_works", "unresolved_tags", "no_locator", "ocr_suspect", "unbalanced_quotes", "commentary_mixed", "chapter_author", "kindle_locator", "title_tag_only", "compound_tag", "anchor_lost", "anchor_missing", "refers_back", "proposals"] as const;
 export type Queue = (typeof QUEUES)[number];
+/** The worklist of quotes whose first word may point back to words before them (src/selection.ts): the admin's alone. */
+export const REFERS_BACK = "refers_back";
 
 export function worklist(db: DB, queue: Queue, args: { work?: string; limit?: number; offset?: number } = {}) {
   const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
@@ -588,6 +592,7 @@ export function overview(db: DB) {
     else if (q === "ambiguous_works" || q === "unmatched_works") queues[q] = one(`SELECT COUNT(*) FROM works w WHERE match = '${q === "ambiguous_works" ? "ambiguous" : "unmatched"}' AND EXISTS (SELECT 1 FROM quotes WHERE work_id = w.id)`);
     else if (q === "unresolved_tags") queues[q] = one("SELECT COUNT(DISTINCT lower(tag)) FROM quote_tags WHERE concept_id IS NULL");
     else if (q === "proposals") queues[q] = one("SELECT COUNT(*) FROM proposals WHERE status = 'pending'");
+    else if (q === REFERS_BACK) queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE ${REFERS_BACK_SQL}`);
     else queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = '${q}')`);
   }
   return {

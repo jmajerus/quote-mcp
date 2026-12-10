@@ -98,7 +98,7 @@ describe("proposals", () => {
     const id = byText("Everyone deserves dignity");
     const text = proposeFix(db, { id, text: "Everyone deserves dignity, always.", rationale: "x" }, "agent").proposal;
     db.prepare("UPDATE quotes SET status = 'verified' WHERE id = ?").run(id);
-    fails(() => reviewProposal(db, text.id, "accept", "authoring"), /checked against its Calibre book after proposal/);
+    fails(() => reviewProposal(db, text.id, "accept", "authoring"), /checked against its book or paper after proposal/);
     db.prepare("UPDATE quotes SET status = 'transcribed' WHERE id = ?").run(id);
     reviewProposal(db, text.id, "reject", "authoring");
 
@@ -162,7 +162,7 @@ describe("proposals", () => {
     fails(() => proposeFix(db, { id, locator: "p. 14", rationale: "same" }, "agent"), /Nothing to propose/);
     fails(() => proposeFix(db, { id, locator: "15", rationale: " " }, "agent"), /rationale/);
     db.prepare("UPDATE quotes SET status = 'verified' WHERE id = ?").run(id);
-    fails(() => proposeFix(db, { id, text: "Other words", rationale: "x" }, "agent"), /text is the book's/);
+    fails(() => proposeFix(db, { id, text: "Other words", rationale: "x" }, "agent"), /words are the source's/);
     expect(proposeFix(db, { id, locator: "Kindle loc. 208", rationale: "the Kindle edition" }, "agent").proposal.change).toEqual({ locator: "Kindle loc. 208" });
   });
 });
@@ -255,7 +255,7 @@ describe("editing on the admin pages", () => {
     db.prepare("UPDATE quotes SET status = 'verified', text = 'Abuse at work\n\nrarely announces\nitself!' WHERE id = ?").run(id);
     // As add_quote keeps it: the passage corpus-mcp matched, with its anchor.
     db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, raw, imported_at) VALUES ('agent', 'r', ?, ?, 'x')").run(id, JSON.stringify({ anchor: { text: "Abuse at work\n\nrarely announces\nitself!" } }));
-    fails(() => editQuote(db, { id, text: "Different words" }, "jo@example.org"), /words are the book's/);
+    fails(() => editQuote(db, { id, text: "Different words" }, "jo@example.org"), /words are the source's/);
     expect(editQuote(db, { id, text: "Abuse at work rarely announces itself!" }, "jo@example.org")).toMatchObject({ changed: ["text"], quote: { text: "Abuse at work rarely announces itself!", status: "verified" } });
     expect(editQuote(db, { id, text: "Abuse at work rarely [sic] announces itself!" }, "jo@example.org").quote.text).toBe("Abuse at work rarely [sic] announces itself!");
     fails(() => editQuote(db, { id, text: "Abuse at work [sic] seldom announces itself!" }, "jo@example.org"), /Anything else that changes the words is refused/);

@@ -165,7 +165,10 @@ export function proposeFix(db: DB, args: ProposeArgs, actor: string) {
       if (q.kind === "note") throw new ToolError(`${args.id} is a note, with no quoted text.`);
       if (!text) throw new ToolError("The proposed text is empty.");
       if (text.length > MAX_TEXT) throw new ToolError(`The proposed text is ${text.length} characters; the limit is ${MAX_TEXT}.`);
-      if (q.status === "verified") throw new ToolError(`${args.id} was checked against its Calibre book, so its text is the book's. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
+      // A verified quote's words are the book's: a proposal may add a bracketed clarification, and leave nothing out.
+      if (q.status === "verified" && !onlyBrackets(text, now_.text)) {
+        throw new ToolError(`${args.id} was checked against its book or paper, so its words are the source's. A proposal can add only [a bracketed clarification]. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
+      }
       if (text !== now_.text) change.text = text;
     }
     if (args.page_label !== undefined) {
@@ -312,6 +315,19 @@ const ELLIPSIS = /\s*(?:\[\s*(?:…|\.\s?\.\s?\.)\s*\]|…|\.\s?\.\s?\.)\s*/g;
 /** Punctuation a quoter drops beside an ellipsis ("facts, … men" for "facts, about daily men"). */
 const EDGE = /^[\p{P}]+|[\p{P}]+$/gu;
 
+/** An omission in brackets, which leaves words out rather than explaining them. */
+const CUT = /\[\s*(?:…|\.\s?\.\s?\.)\s*\]/g;
+
+/**
+ * Whether a proposed text differs from a quote's only in [bracketed clarifications]: the same words, with none left
+ * out. Narrower than what a person's own edit may do (fromBook): an ellipsis would shorten the quote.
+ */
+function onlyBrackets(text: string, current: string): boolean {
+  const words = (t: string) => plain(t.replace(/\s*\[[^\]]*\]/g, ""));
+  const cuts = (t: string) => t.match(CUT)?.length ?? 0;
+  return words(text) === words(current) && cuts(text) <= cuts(current);
+}
+
 /**
  * Whether a verified quote's text, as a person edited it, is still the book's words with only their own marks: [any
  * bracketed text] (a clarification, [sic], [emphasis added]), *emphasis* pairs, and an ellipsis for words left out.
@@ -383,7 +399,7 @@ export function editQuote(db: DB, args: EditArgs, editor: string) {
       if (text.length > MAX_TEXT) throw new ToolError(`The text is ${text.length} characters; the limit is ${MAX_TEXT}.`);
       if (text !== now_.text) {
         if (q.status === "verified" && !bookTexts(db, args.id, now_.text).some((book) => fromBook(text, book))) {
-          throw new ToolError(`Quote ${args.id} was checked against its Calibre book, so its words are the book's. Your own marks can be added: [brackets], *emphasis*, and … for words left out; spacing and line breaks can change. Anything else that changes the words is refused.`);
+          throw new ToolError(`Quote ${args.id} was checked against its book or paper, so its words are the source's. Your own marks can be added: [brackets], *emphasis*, and … for words left out; spacing and line breaks can change. Anything else that changes the words is refused.`);
         }
         change.text = text;
       }
@@ -436,8 +452,8 @@ export function reviewProposal(db: DB, id: number, decision: "accept" | "reject"
       const stale = (Object.keys(p.before) as (keyof Fields)[]).filter((k) => current[k] !== p.before[k]);
       if (stale.length) throw new ToolError(`Quote ${p.quote_id}'s ${stale.join(" and ")} changed after proposal ${id} was made; reject it, and propose again from the quote as it is.`);
       const c = p.change;
-      if (c.text !== undefined && q.status === "verified") {
-        throw new ToolError(`Quote ${p.quote_id} was checked against its Calibre book after proposal ${id} was made, so its text is the book's; reject the proposal.`);
+      if (c.text !== undefined && q.status === "verified" && !onlyBrackets(c.text, current.text)) {
+        throw new ToolError(`Quote ${p.quote_id} was checked against its book or paper after proposal ${id} was made, so its words are the source's; reject the proposal.`);
       }
       applyFields(db, q, c, reviewer, stamp);
       history(db, p.quote_id, "edited", p.before, c, reviewer, `accepted proposal ${id} by ${p.proposer}: ${p.rationale}${note ? ` (${note})` : ""}`);

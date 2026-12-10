@@ -83,5 +83,34 @@ longer text lengthens that quote in place, instead of saving a second copy besid
   can quote the old words as a run of the new.
 - Only a verified quote an agent saved, that no person has edited or promoted, can be lengthened. For any other the
   error is `not-extendable` and nothing changes: a person's quote, or one a person approved, changes only by their hand
-  (`propose_quote_fix`, which can't change a verified quote's words).
+  (`propose_quote_fix`, which can add only a bracketed clarification to a verified quote).
 - The answer is `add_quote`'s, with `extended: <number>`. A retry with the same `request_id` returns the quote.
+
+## A quote that reads alone
+
+A saved quote outlives the piece it was saved for, so it has to say what the author says without the page around it. A
+quote can start and end at sentence boundaries and still fail that: "It involves recognizing how alienation…" doesn't
+say what "It" is, the next sentence may take the claim back, or the author may be stating a view in order to reject it.
+Only a reader can tell, so the agent that chooses the quote judges it, and the tools help at two points:
+
+- **Choosing.** `add_quote`'s description gives the standard: the shortest unbroken run the author would recognize as
+  their own view if it were read alone. The comment says what the passage does in the author's argument, and why it
+  bears on what it's cited for.
+- **Saving.** A verified save, a lengthening, or a quote already saved by an agent answers with `context`: `before` and `after`, the two sentences on each
+  side of the quote in the book or paper (null where there's nothing), and `ask`, which puts the question again. If the
+  quote needs them, the agent lengthens it with `extends`. `context` is left out when the pages can't be read in a few
+  seconds, or no longer have the quote's words where its anchor says; the quote is saved either way. It's left out too
+  for a quote a person saved, edited, or promoted, which has been judged, and which an agent can't lengthen. A person
+  saving from a reader isn't asked, having the page in front of them.
+
+Where a quote is better explained than lengthened, an agent can propose a bracketed clarification with
+`propose_quote_fix` ("It [avoiding this threat] involves…"), which a person accepts. On a verified quote a proposal can
+change nothing else: the words are the book's, and none may be left out.
+
+### Quotes saved before
+
+For quotes already in the store, which nobody may have judged this way, the admin has a
+[worklist](admin-ui.md#worklists) of those whose first word often points back (*it*, *this*, *they*, *however*, *but*,
+and the like). It's a word list, so it's often wrong in both directions: it skips the commonest harmless openings
+("It's hard to forgive…", "Those who…"), and sees nothing past the first word. So it only suggests what a person might
+look at. Agents aren't shown it, and it holds nothing back from the public site.

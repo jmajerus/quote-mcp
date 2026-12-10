@@ -74,6 +74,55 @@ export interface CorpusClient {
   quotes(): Promise<CorpusQuote[]>;
   /** The books feed (GET /api/holdings/books), or null when it hasn't changed since the ETag given. */
   booksFeed?(etag?: string): Promise<{ etag: string | null; books: Book[] } | null>;
+  /**
+   * Pages of text, numbered from 1, the Reader's way (corpus-mcp's GET /api/books/:book/pages; papers-mcp's
+   * /admin/papers/:attachment/pages). `source` is the book id, or for a paper the anchor's attachment.
+   */
+  pages?(source: string, start: number, count: number): Promise<SourcePage[]>;
+}
+
+export interface SourcePage { page: number; text: string }
+
+/** How long add_quote waits for the pages around a quote it has already saved. */
+export const PAGES_TIMEOUT_MS = 5_000;
+/** How much of the text on each side of a quote add_quote returns: this many sentences, cut to this many characters. */
+const AROUND_SENTENCES = 2;
+const AROUND_CHARS = 600;
+/** A sentence's end: its stop, any closing quote or bracket, then space. */
+const SENTENCE_END = /[.!?…]["'”’)\]]*\s+/gu;
+
+/** What the source says just before and after a quote; null on a side where there's nothing. */
+export interface Surroundings { before: string | null; after: string | null }
+
+/**
+ * The sentences just before and after a quote, from its pages and the one on each side (as the source's pages answer
+ * gives them), or null when the pages it starts and ends on aren't there.
+ */
+export function surroundings(pages: SourcePage[], anchor: Record<string, unknown>): Surroundings | null {
+  const { start_page: from, start_offset: start, end_page: to, end_offset: end } = anchor;
+  if (typeof from !== "number" || typeof start !== "number" || typeof to !== "number" || typeof end !== "number") return null;
+  // An anchor counts pages from 0, the pages answer from 1.
+  const page = (index: number) => pages.find((p) => p.page === index + 1)?.text;
+  const first = page(from), last = page(to);
+  if (first === undefined || last === undefined) return null;
+  // An anchor kept from before the source's text changed can point at another passage, whose sentences would mislead.
+  if (typeof anchor.text === "string") {
+    const there = Array.from({ length: to - from + 1 }, (_, i) => (page(from + i) ?? "").slice(i === 0 ? start : 0, from + i === to ? end : undefined)).join(" ");
+    if (quoteKey(there) !== quoteKey(anchor.text)) return null;
+  }
+  const line = (t: string) => t.replace(/\s+/g, " ").trim();
+  const ends = (t: string) => [...t.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length);
+
+  let before = line(`${page(from - 1) ?? ""}\n${first.slice(0, start)}`);
+  before = before.slice(ends(before).at(-AROUND_SENTENCES) ?? 0);
+  if (before.length > AROUND_CHARS) before = `…${before.slice(-AROUND_CHARS).replace(/^\S*\s/, "")}`;
+
+  // A quote taken without its own stop leaves it here, alone: not a sentence.
+  let after = line(`${last.slice(end)}\n${page(to + 1) ?? ""}`).replace(/^[.!?…"'”’)\]]+\s+/u, "");
+  after = after.slice(0, ends(after)[AROUND_SENTENCES - 1]).trim();
+  if (after.length > AROUND_CHARS) after = `${after.slice(0, AROUND_CHARS).replace(/\s\S*$/, "")}…`;
+
+  return { before: before || null, after: after || null };
 }
 
 /** corpus-mcp's base URL from CORPUS_BASE, or null when it's "off". */
@@ -87,12 +136,12 @@ export function corpusConfig(env: NodeJS.ProcessEnv = process.env): { baseUrl: s
  * be reached or doesn't answer in time, so a short outage doesn't fail add_quote; an answer, even an error, isn't retried.
  */
 export function corpusClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000, fetchImpl = fetch }: { baseUrl: string; timeoutMs?: number; retryDelayMs?: number; fetchImpl?: typeof fetch }): CorpusClient {
-  const request = async (method: string, path: string, payload?: unknown) => {
+  const request = async (method: string, path: string, payload?: unknown, ms = timeoutMs) => {
     let res: Response;
     try {
       res = await fetchImpl(`${baseUrl}${path}`, {
         method, headers: payload === undefined ? {} : { "content-type": "application/json" },
-        body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs),
+        body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(ms),
       });
     } catch (error) {
       throw new CorpusError(0, `corpus-mcp unreachable at ${baseUrl}: ${(error as Error).message}`);
@@ -129,6 +178,7 @@ export function corpusClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000
     },
     anchor: (quoteId, anchor) => request("POST", "/api/anchors", { quote_id: quoteId, anchor }),
     anchorChanges: (since) => request("GET", `/api/anchors/changes?since=${since}`),
+    pages: async (book, start, count) => ((await request("GET", `/api/books/${encodeURIComponent(book)}/pages?start=${start}&count=${count}`, undefined, PAGES_TIMEOUT_MS)) as { pages: SourcePage[] }).pages,
     // corpus-mcp gives at most 200 a page; read on until total.
     quotes: async () => {
       const all: CorpusQuote[] = [];
@@ -502,6 +552,13 @@ interface Plan {
  * quote, or throws ToolError when nothing was saved (no match, several books, an unknown work).
  */
 export async function addQuote(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Promise<Record<string, unknown>> {
+  const answer = await addQuoteRefreshing(db, args, o);
+  // For an agent: a person who selected the words in a reader has the page in front of them.
+  if ((o.origin ?? ORIGIN) !== ORIGIN || o.reader) return answer;
+  return { ...answer, ...(await contextOf(db, (answer.quote as { id: number }).id, o)) };
+}
+
+async function addQuoteRefreshing(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Promise<Record<string, unknown>> {
   try {
     return await addQuoteOnce(db, args, o);
   } catch (error) {
@@ -568,6 +625,32 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (plan.status === "verified" && !plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
   if (plan.status === "transcribed") warnings.push(plan.note);
   return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
+}
+
+/** What add_quote asks of an agent, beside the sentences around the quote. */
+const READ_ALONE = "Read the quote without these sentences. Is it still the author's own view, complete, and clear about what it refers to? If not, lengthen it: add_quote with the longer text and extends set to this quote's number.";
+
+/**
+ * What the book or paper says just before and after a verified quote, for the agent that chose it to judge whether it
+ * reads correctly alone, whether its add_quote saved the quote or found it saved already. That judgment is the agent's:
+ * nothing here guesses at it. Only for a quote an agent may lengthen, since that's what it asks: one a person saved,
+ * edited, or promoted has been judged. Best effort, since the quote is saved: nothing when the pages can't be read.
+ */
+async function contextOf(db: DB, id: number, o: AddQuoteOptions): Promise<{ context?: Surroundings & { ask: string } }> {
+  const q = extendRow(db, id);
+  const anchor = currentAnchor(db, id);
+  if (!q || whyNotExtendable(q) || !anchor) return {};
+  const source = anchor.zotero ? o.papers : o.corpus;
+  const ref = anchor.zotero ? anchor.attachment : calibreSource(db, id)?.book.book_id;
+  if (!source?.pages || typeof ref !== "string" || typeof anchor.start_page !== "number" || typeof anchor.end_page !== "number") return {};
+  try {
+    // From the page before the quote's first to the one after its last, numbered from 1.
+    const first = Math.max(anchor.start_page, 1);
+    const around = surroundings(await source.pages(ref, first, anchor.end_page + 2 - first + 1), anchor);
+    return around && (around.before || around.after) ? { context: { ...around, ask: READ_ALONE } } : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -754,11 +837,16 @@ type ExtendRow = { id: number; kind: string; work_id: number; text: string; comm
 const extendRow = (db: DB, id: number) => db.prepare(`SELECT q.id, q.kind, q.work_id, q.text, q.comment, q.status, q.edited, q.provenance,
   COALESCE(${PROMOTED}, 0) AS promoted FROM quotes q WHERE q.id = ?`).get(id) as ExtendRow | undefined;
 
-/** Throws not-extendable unless an agent may lengthen the quote; checked before corpus-mcp is asked, and again as it's saved. */
-function refuseUnlessExtendable(q: ExtendRow, outcome: string): void {
-  const why = q.kind !== "quote" ? "is a note" : q.status !== "verified" ? "wasn't checked against its book or paper"
+/** Why an agent may not lengthen a quote, as words after its number; null when it may. */
+function whyNotExtendable(q: ExtendRow): string | null {
+  return q.kind !== "quote" ? "is a note" : q.status !== "verified" ? "wasn't checked against its book or paper"
     : readProvenance(q.provenance)?.generative !== true ? "wasn't saved by an agent" : q.edited ? "was edited by a person"
     : q.promoted ? "was promoted to the public site by a person" : null;
+}
+
+/** Throws not-extendable unless an agent may lengthen the quote; checked before corpus-mcp is asked, and again as it's saved. */
+function refuseUnlessExtendable(q: ExtendRow, outcome: string): void {
+  const why = whyNotExtendable(q);
   if (why) throw new ToolError(`Quote ${q.id} ${why}, so add_quote can't lengthen it. ${outcome}. Save the longer passage without extends, say in its comment which quote it extends, and tell the owner.`, { error: "not-extendable" });
 }
 

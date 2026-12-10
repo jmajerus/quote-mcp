@@ -16,7 +16,7 @@ import { includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 import { describeProvenance } from "./provenance.js";
 import type { SiteView } from "./published-sqlite.js";
-import { type Held, type PublicChoice, promote, publicChoice } from "./selection.js";
+import { type Held, type PublicChoice, openingWord, promote, publicChoice, readsAlone } from "./selection.js";
 import { type Synset, senseKey } from "./wordnet.js";
 
 /**
@@ -124,7 +124,8 @@ const QUEUE_LABEL: Record<Queue, string> = {
   unparsed: "Unparsed quotes to split", ambiguous_works: "Works with several Zotero editions", unmatched_works: "Works not in Zotero yet",
   unresolved_tags: "Tags that aren't concepts", no_locator: "No page or location", ocr_suspect: "Possible OCR errors", unbalanced_quotes: "Unbalanced quotation marks",
   commentary_mixed: "Commentary mixed in", chapter_author: "Chapter authors to check", kindle_locator: "Kindle locations", title_tag_only: "Concepts only in the title attribute",
-  compound_tag: "Compound tags", anchor_lost: "Quotes no longer found in their book or paper", anchor_missing: "Anchors not yet stored in corpus-mcp or papers-mcp", proposals: "Proposed changes to review",
+  compound_tag: "Compound tags", anchor_lost: "Quotes no longer found in their book or paper", anchor_missing: "Anchors not yet stored in corpus-mcp or papers-mcp",
+  refers_back: "Quotes opening with a word that points back (It, This, However)", proposals: "Proposed changes to review",
 };
 
 /**
@@ -254,6 +255,7 @@ ${note ? (q.note ? `<div class="words">${esc(q.note)}</div>` : '<p class="note">
     ["Suspect words", suspectWords(id, q.suspect_words as { token: string; reason: string; suggestion?: string }[])],
     ["Came from", (q.origins as { kind: string; ref: string }[]).map((o) => `${esc(o.kind)} ${esc(o.ref)}`).join("<br>")],
     ["Provenance", esc(describeProvenance(q.provenance))],
+    ["Opening", openingRow(id, openingWord(db, id))],
     ["Public site", publicRow({ id, kind: q.kind, status: q.status }, q.public, site)],
   ])}</table></div>
 ${(q.proposals as Proposal[]).length ? `<h2>Proposed changes</h2>${(q.proposals as Proposal[]).map(proposalBlock).join("")}` : ""}
@@ -275,6 +277,30 @@ function publicRow(q: { id: number; kind: string; status: string }, p: PublicCho
   const action = p.promoted ? button(true, "Take back") : p.shown || p.held === "tagged" ? "" : button(false, "Promote");
   const label = l ? `<span class="kind${l.private ? " held" : ""}" title="${esc(l.title)}">${esc(l.label)}</span> ` : "";
   return `${label}${esc(l?.title ?? p.reason)}${p.promoted ? ` (${esc(p.promoted.at.slice(0, 10))})` : ""} ${action}`;
+}
+
+/**
+ * A quote whose first word may point back to words before it, and the button a person uses to say it reads well on
+ * its own. Otherwise the fix is a bracketed clarification after the word (Edit), or a longer quote.
+ */
+function openingRow(id: number, word: string | null): string {
+  if (!word) return "";
+  return `Opens with “${esc(word)}”, which may refer to words before the quote. If it does, add what it refers to in brackets after it (<a href="/admin/quotes/${id}/edit">Edit</a>), or quote from earlier.
+<form class="accept" method="post" action="/admin/quotes/${id}/reads-alone"><button>Reads on its own</button></form>`;
+}
+
+/** Saves a person's word that a quote opening with a referring word reads well on its own: a redirect back. */
+export function saveReadsAlone(writer: DB, path: string, editor: string): { redirect: string } | { status: number; html: string } | null {
+  const m = /^\/admin\/quotes\/(\d+)\/reads-alone$/.exec(path);
+  if (!m) return null;
+  const id = Number(m[1]);
+  try {
+    readsAlone(writer, id, editor);
+    return { redirect: `/admin/quotes/${id}` };
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    return { status: 400, html: page("Quote", "quotes", `<h1>Quote ${id}</h1><p class="error">${esc(error.message)}</p><p><a href="/admin/quotes/${id}">Back to the quote</a></p>`) };
+  }
 }
 
 /** Saves a promotion posted from the quote page, by the person signed in: a redirect back. The next import republishes. */

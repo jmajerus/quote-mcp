@@ -222,7 +222,9 @@ function migrate(db: DB): void {
   if (!columns("concepts").has("synset")) db.exec("ALTER TABLE concepts ADD COLUMN synset TEXT");
   // 10: the triggers that clear a stale sentence check, and the check for quotes that haven't one.
   db.exec(SENTENCE_TRIGGERS);
-  refreshSentences(db);
+  // The sentence check also keeps a first word that refers back (src/selection.ts refersBack); when one was made before that, all are made again.
+  const before = db.prepare("SELECT 1 FROM quotes WHERE sentence IS NOT NULL AND json_type(sentence, '$.refers_back') IS NULL LIMIT 1").get();
+  refreshSentences(db, { all: before !== undefined });
 }
 
 /**

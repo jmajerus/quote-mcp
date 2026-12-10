@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, zoteroRefresher } from "../src/capture.js";
+import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, surroundings, zoteroRefresher } from "../src/capture.js";
 import http from "node:http";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createServer } from "../src/mcp.js";
 import { ToolError } from "../src/common.js";
 import { bookQuotes, handleCorpusQuotes } from "../src/corpus-api.js";
-import { deleteQuote, editQuote } from "../src/edits.js";
+import { deleteQuote, editQuote, proposeFix, reviewProposal } from "../src/edits.js";
 import type { DB } from "../src/db.js";
 import { holdingsCounts } from "../src/holdings.js";
-import { promote } from "../src/selection.js";
+import { openingWord, promote, readsAlone, refreshSentences } from "../src/selection.js";
 import { runImport } from "../src/import.js";
-import { calibreAuthor, chapterLocator, citeQuote, getQuote, searchQuotes, worklist } from "../src/queries.js";
+import { calibreAuthor, chapterLocator, citeQuote, getQuote, overview, searchQuotes, worklist } from "../src/queries.js";
 import { drupal, makeStore } from "./fixture.js";
 import { importWithSite } from "./seed.js";
 
@@ -37,6 +40,7 @@ class FakeCorpus implements CorpusClient {
   /** Errors the next anchor POSTs throw, in order. */
   anchorErrors: CorpusError[] = [];
   booksFeed?: CorpusClient["booksFeed"];
+  pages?: CorpusClient["pages"];
 
   async verify(r: { book: string; text: string; file_page?: number }): Promise<Verified> {
     this.verified.push(r);
@@ -49,7 +53,7 @@ class FakeCorpus implements CorpusClient {
     const text = entry.text.slice(at, at + squash(r.text).length);
     return {
       match: true, exact: text === r.text, text, locator: "p. 40", page_label: "40", section: "Chapter 1",
-      anchor: { calibre_uuid: entry.book.calibre_uuid, sha256: "abc", start_page: 39, start_offset: at, text }, book: entry.book,
+      anchor: { calibre_uuid: entry.book.calibre_uuid, sha256: "abc", start_page: 39, start_offset: at, end_page: 39, end_offset: at + text.length, text }, book: entry.book,
     };
   }
 
@@ -1080,5 +1084,152 @@ describe("pages relabelled and letters restored in corpus-mcp", () => {
     expect(getQuote(db, id).text).toBe(printed);
     expect(editQuote(db, { id, text: "This non-tangible thing [the work] is the subject." }, "jo@example.org").changed).toEqual(["text"]);
     expect(() => editQuote(db, { id, text: "This tangible thing is the subject." }, "jo@example.org")).toThrow();
+  });
+});
+
+describe("the sentences around a quote an agent saves", () => {
+  const TEXT = "It begins when an individual becomes the target of disrespectful behavior.";
+  let asked: [string, number, number][];
+  beforeEach(() => {
+    asked = [];
+    corpus.pages = async (book, start, count) => {
+      asked.push([book, start, count]);
+      return [{ page: 39, text: "Something else. The last page ended here." }, { page: 40, text: PAGE }, { page: 41, text: "But it can be stopped. Often it isn't. A third sentence." }];
+    };
+  });
+
+  it("come with every verified save, for the agent to judge whether it reads alone", async () => {
+    const r = await addQuote(db, { work: "main:42", text: TEXT }, options());
+    expect(asked).toEqual([["main:42", 39, 3]]);
+    expect(r.context).toEqual({
+      before: "The last page ended here. Mobbing is an emotional assault.", after: "But it can be stopped. Often it isn't.", ask: expect.stringMatching(/without these sentences.*author's own view.*extends/),
+    });
+    // Whatever its first word: nothing guesses whether the quote needs them.
+    corpus.pages = async () => [{ page: 40, text: "Work is a story we tell ourselves. Or so they say." }];
+    expect((await addQuote(db, { work: "main:7", text: "Work is a story we tell ourselves." }, options())).context).toMatchObject({ before: null, after: "Or so they say." });
+  });
+
+  it("come again when it's lengthened", async () => {
+    const { id } = saved(await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options()));
+    const r = await addQuote(db, { work: "main:42", text: PAGE, extends: id }, options());
+    expect(r).toMatchObject({ extended: id, context: { before: "Something else. The last page ended here." } });
+  });
+
+  it("come with a quote already saved, whose first answer the agent may not have seen", async () => {
+    const context = { before: "The last page ended here. Mobbing is an emotional assault.", after: "But it can be stopped. Often it isn't." };
+    const { id } = saved(await addQuote(db, { work: "main:42", text: TEXT, request_id: "once" }, options()));
+    expect(await addQuote(db, { work: "main:42", text: TEXT, request_id: "once" }, options())).toMatchObject({ saved: false, quote: { id }, context });
+    expect(await addQuote(db, { work: "main:42", text: TEXT }, options())).toMatchObject({ saved: false, quote: { id }, context });
+    expect(await addQuote(db, { work: "main:42", text: TEXT, extends: id }, options())).toMatchObject({ saved: false, quote: { id }, context });
+    // Not once a person has approved it: it's been judged, and an agent can't lengthen it.
+    promote(db, id, "owner@example.com");
+    expect(await addQuote(db, { work: "main:42", text: TEXT }, options())).not.toHaveProperty("context");
+  });
+
+  it("aren't given when the quote's words aren't where its anchor says", async () => {
+    const { id } = saved(await addQuote(db, { work: "main:42", text: TEXT }, options()));
+    corpus.pages = async () => [{ page: 40, text: `A new preface. ${PAGE}` }];
+    const r = await addQuote(db, { work: "main:42", text: TEXT }, options());
+    expect(r).toMatchObject({ saved: false, quote: { id } });
+    expect(r).not.toHaveProperty("context");
+  });
+
+  it("are left out, with the quote saved all the same, when the pages can't be read", async () => {
+    corpus.pages = async () => {
+      throw new CorpusError(0, "unreachable");
+    };
+    const r = await addQuote(db, { work: "main:42", text: TEXT }, options());
+    expect(r.saved).toBe(true);
+    expect(r).not.toHaveProperty("context");
+  });
+
+  it("aren't read for a person saving from a reader, or a quote with no text to check", async () => {
+    expect(await addQuote(db, { work: "main:42", text: TEXT }, { ...options(), reader: true })).not.toHaveProperty("context");
+    expect(await addQuote(db, { work: "davenport1999mobbing", text: "Spoken from the book." }, { ...options(), origin: "capture" })).not.toHaveProperty("context");
+    expect(asked).toEqual([]);
+  });
+
+  it("run across the pages, two on each side, cut short when long", () => {
+    const pages = [{ page: 1, text: "First. Second sentence" }, { page: 2, text: "goes on here. Third one. It starts. Then." }, { page: 3, text: "Another one. Too far." }];
+    const at = (start: number, end: number) => ({ start_page: 1, start_offset: start, end_page: 1, end_offset: end });
+    expect(surroundings(pages, at(25, 35))).toEqual({ before: "Second sentence goes on here. Third one.", after: "Then. Another one." });
+    // The quote left off its own stop.
+    expect(surroundings(pages, at(25, 34))?.after).toBe("Then. Another one.");
+    expect(surroundings([{ page: 1, text: "All of it." }], { start_page: 0, start_offset: 0, end_page: 0, end_offset: 10 })).toEqual({ before: null, after: null });
+    expect(surroundings(pages.slice(0, 1), at(25, 35))).toBeNull();
+    const long = surroundings([{ page: 1, text: `${"word ".repeat(300)}QUOTE ${"word ".repeat(300)}` }], { start_page: 0, start_offset: 1500, end_page: 0, end_offset: 1505 })!;
+    expect(long.before).toMatch(/^…word .*word$/);
+    expect(long.after).toMatch(/^word .*word…$/);
+    expect(Math.max(long.before!.length, long.after!.length)).toBeLessThanOrEqual(601);
+  });
+});
+
+describe("the refers_back worklist", () => {
+  it("lists a quote until a person reads it as standing alone, or its opening no longer points back", async () => {
+    const { id } = saved(await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options()));
+    const listed = () => (worklist(db, "refers_back") as { quotes: { id: number }[] }).quotes.map((q) => q.id);
+    const counted = () => overview(db).queues.refers_back;
+    expect(listed()).toContain(id);
+    expect(counted()).toBe(listed().length);
+
+    const before = counted();
+    readsAlone(db, id, "owner@example.com");
+    readsAlone(db, id, "owner@example.com");
+    expect(listed()).not.toContain(id);
+    expect(counted()).toBe(before - 1);
+    expect(db.prepare("SELECT COUNT(*) FROM history WHERE quote_id = ? AND kind = 'reads_alone'").pluck().get(id)).toBe(1);
+
+    // Lengthened to take in what "It" is, another leaves the list by itself; an unparsed record never joins it.
+    const other = saved(await addQuote(db, { work: "main:7", text: "Work is a story we tell ourselves." }, options())).id;
+    const set = db.prepare("UPDATE quotes SET text = ?, status = ? WHERE id = ?");
+    const was = listed().length;
+    set.run("This is a story we tell ourselves.", "unparsed", other);
+    refreshSentences(db);
+    expect([listed().length, counted()]).toEqual([was, was]);
+    set.run("This is a story we tell ourselves.", "verified", other);
+    expect(listed()).toContain(other);
+    set.run("Work is hard. This is a story we tell ourselves.", "verified", other);
+    refreshSentences(db);
+    expect(listed()).not.toContain(other);
+    expect(() => readsAlone(db, other, "owner@example.com")).toThrow(/doesn't open with a word that refers back/);
+  });
+
+  it("is left by a bracketed clarification an agent proposes and a person accepts", async () => {
+    const { id } = saved(await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options()));
+    const propose = (text: string) => proposeFix(db, { id, text, rationale: "Say what It is." }, "agent");
+    // Brackets only: other words, and words left out, which would shorten the quote, are refused.
+    for (const text of ["Mobbing begins when an individual becomes the target", "It begins when … becomes the target", "It begins when […] becomes the target", "It […] begins when an individual becomes the target", "It begins"]) {
+      expect(() => propose(text)).toThrow(/only \[a bracketed clarification\]/);
+    }
+    const { proposal } = propose("It [mobbing] begins when an individual becomes the target");
+    expect(getQuote(db, id).text).toBe("It begins when an individual becomes the target");
+    reviewProposal(db, proposal.id, "accept", "owner@example.com");
+    expect(getQuote(db, id)).toMatchObject({ text: "It [mobbing] begins when an individual becomes the target", status: "verified" });
+    expect(openingWord(db, id)).toBeNull();
+  });
+
+  it("isn't offered to agents, who judge what they save as they save it", async () => {
+    await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options());
+    const server = createServer(db, [], { writer: () => db, corpus, primary: PRIMARY });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    const client = new Client({ name: "some-agent", version: "0.9" });
+    await client.connect(a);
+    try {
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const r = await client.callTool({ name, arguments: args });
+        return { error: Boolean(r.isError), text: (r.content as { text: string }[])[0].text };
+      };
+      const counts = await call("worklist", {});
+      expect(JSON.parse(counts.text)).toMatchObject({ queues: { anchor_missing: expect.any(Number) } });
+      expect(counts.text).not.toContain("refers_back");
+      expect((await call("worklist", { queue: "refers_back" })).error).toBe(true);
+      expect((await call("worklist", { queue: "anchor_missing" })).error).toBe(false);
+      const { tools } = await client.listTools();
+      expect(JSON.stringify(tools)).not.toContain("refers_back");
+      expect(tools.find((t) => t.name === "add_quote")!.description).toMatch(/recognize as their own view if it were read alone/);
+    } finally {
+      await client.close();
+    }
   });
 });
