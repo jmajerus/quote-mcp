@@ -242,6 +242,10 @@ describe("a quote's opening word that points back", () => {
     expect(refersBack("*They* were wrong.")).toBe("They");
     expect(refersBack("It [avoiding this threat] involves recognizing…")).toBeNull();
     expect(refersBack("[Avoiding this threat] involves recognizing…")).toBeNull();
+    // With emphasis on the word too.
+    expect(refersBack("*It* [avoiding this threat] involves recognizing…")).toBeNull();
+    expect(refersBack("**It** [avoiding this threat] involves recognizing…")).toBeNull();
+    expect(refersBack("*Those* who question the legitimacy of the corporation…")).toBeNull();
     expect(refersBack("Avoiding this threat requires changing our relationship to alienation.")).toBeNull();
     expect(refersBack("Italy is a peninsula.")).toBeNull();
     expect(refersBack("… and it ends.")).toBeNull();

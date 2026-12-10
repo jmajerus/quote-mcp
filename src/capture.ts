@@ -105,6 +105,11 @@ export function surroundings(pages: SourcePage[], anchor: Record<string, unknown
   const page = (index: number) => pages.find((p) => p.page === index + 1)?.text;
   const first = page(from), last = page(to);
   if (first === undefined || last === undefined) return null;
+  // An anchor kept from before the source's text changed can point at another passage, whose sentences would mislead.
+  if (typeof anchor.text === "string") {
+    const there = Array.from({ length: to - from + 1 }, (_, i) => (page(from + i) ?? "").slice(i === 0 ? start : 0, from + i === to ? end : undefined)).join(" ");
+    if (quoteKey(there) !== quoteKey(anchor.text)) return null;
+  }
   const line = (t: string) => t.replace(/\s+/g, " ").trim();
   const ends = (t: string) => [...t.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length);
 
@@ -547,6 +552,13 @@ interface Plan {
  * quote, or throws ToolError when nothing was saved (no match, several books, an unknown work).
  */
 export async function addQuote(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Promise<Record<string, unknown>> {
+  const answer = await addQuoteRefreshing(db, args, o);
+  // For an agent: a person who selected the words in a reader has the page in front of them.
+  if ((o.origin ?? ORIGIN) !== ORIGIN || o.reader) return answer;
+  return { ...answer, ...(await contextOf(db, (answer.quote as { id: number }).id, o)) };
+}
+
+async function addQuoteRefreshing(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Promise<Record<string, unknown>> {
   try {
     return await addQuoteOnce(db, args, o);
   } catch (error) {
@@ -597,12 +609,7 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   const plan = await planQuote(db, paper && o.papers ? { ...t, book: `zotero:${paper.library}/${paper.key}` } : t, text, pagesOf(args), source, spoken);
   // A paper's quote saved transcribed (papers-mcp off, or without the item or its text) still names the item, so the reader finds it.
   if (paper && plan.status === "transcribed" && !plan.item) plan.item = paperRef(db, paper.library, paper.key);
-  // For an agent's save: a person who selected the words in a reader has the page in front of them.
-  const context = async () => (origin === ORIGIN && !o.reader ? contextOf(plan, source) : {});
-  if (extending) {
-    const extended = await extend(db, extending, args, plan, requestId, o.actor ?? origin, origin, source);
-    return extended.saved ? { ...extended, ...(await context()) } : extended;
-  }
+  if (extending) return extend(db, extending, args, plan, requestId, o.actor ?? origin, origin, source);
 
   const saving = save(db, args, plan, requestId, o.actor ?? origin, origin, o.source, o.caller, o.reader);
   if (typeof saving !== "number" && !("takenOver" in saving)) return saving;
@@ -617,21 +624,25 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (takenOver) return { saved: false, taken_over: true, reason: "The work already had these words; corpus-mcp's quote was joined to it.", anchored, warnings, ...sourceOf(db, id), book: plan.book, quote: getQuote(db, id) };
   if (plan.status === "verified" && !plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
   if (plan.status === "transcribed") warnings.push(plan.note);
-  return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id), ...(await context()) };
+  return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
 }
 
-/** What add_quote asks of an agent, beside the sentences around the quote it saved. */
+/** What add_quote asks of an agent, beside the sentences around the quote. */
 const READ_ALONE = "Read the quote without these sentences. Is it still the author's own view, complete, and clear about what it refers to? If not, lengthen it: add_quote with the longer text and extends set to this quote's number.";
 
 /**
- * What the book or paper says just before and after a verified quote, for the agent that saved it to judge whether it
- * reads correctly alone. That judgment is the agent's: nothing here guesses at it. Best effort, since the quote is
- * already saved: nothing when the pages can't be read.
+ * What the book or paper says just before and after a verified quote, for the agent that chose it to judge whether it
+ * reads correctly alone, whether its add_quote saved the quote or found it saved already. That judgment is the agent's:
+ * nothing here guesses at it. Only for a quote an agent may lengthen, since that's what it asks: one a person saved,
+ * edited, or promoted has been judged. Best effort, since the quote is saved: nothing when the pages can't be read.
  */
-async function contextOf(plan: Plan, source: CorpusClient | null): Promise<{ context?: Surroundings & { ask: string } }> {
-  const anchor = plan.anchor;
-  const ref = source?.kind === "papers" ? anchor?.attachment : plan.book?.book_id;
-  if (!anchor || !source?.pages || typeof ref !== "string" || typeof anchor.start_page !== "number" || typeof anchor.end_page !== "number") return {};
+async function contextOf(db: DB, id: number, o: AddQuoteOptions): Promise<{ context?: Surroundings & { ask: string } }> {
+  const q = extendRow(db, id);
+  const anchor = currentAnchor(db, id);
+  if (!q || whyNotExtendable(q) || !anchor) return {};
+  const source = anchor.zotero ? o.papers : o.corpus;
+  const ref = anchor.zotero ? anchor.attachment : calibreSource(db, id)?.book.book_id;
+  if (!source?.pages || typeof ref !== "string" || typeof anchor.start_page !== "number" || typeof anchor.end_page !== "number") return {};
   try {
     // From the page before the quote's first to the one after its last, numbered from 1.
     const first = Math.max(anchor.start_page, 1);
@@ -826,11 +837,16 @@ type ExtendRow = { id: number; kind: string; work_id: number; text: string; comm
 const extendRow = (db: DB, id: number) => db.prepare(`SELECT q.id, q.kind, q.work_id, q.text, q.comment, q.status, q.edited, q.provenance,
   COALESCE(${PROMOTED}, 0) AS promoted FROM quotes q WHERE q.id = ?`).get(id) as ExtendRow | undefined;
 
-/** Throws not-extendable unless an agent may lengthen the quote; checked before corpus-mcp is asked, and again as it's saved. */
-function refuseUnlessExtendable(q: ExtendRow, outcome: string): void {
-  const why = q.kind !== "quote" ? "is a note" : q.status !== "verified" ? "wasn't checked against its book or paper"
+/** Why an agent may not lengthen a quote, as words after its number; null when it may. */
+function whyNotExtendable(q: ExtendRow): string | null {
+  return q.kind !== "quote" ? "is a note" : q.status !== "verified" ? "wasn't checked against its book or paper"
     : readProvenance(q.provenance)?.generative !== true ? "wasn't saved by an agent" : q.edited ? "was edited by a person"
     : q.promoted ? "was promoted to the public site by a person" : null;
+}
+
+/** Throws not-extendable unless an agent may lengthen the quote; checked before corpus-mcp is asked, and again as it's saved. */
+function refuseUnlessExtendable(q: ExtendRow, outcome: string): void {
+  const why = whyNotExtendable(q);
   if (why) throw new ToolError(`Quote ${q.id} ${why}, so add_quote can't lengthen it. ${outcome}. Save the longer passage without extends, say in its comment which quote it extends, and tell the owner.`, { error: "not-extendable" });
 }
 

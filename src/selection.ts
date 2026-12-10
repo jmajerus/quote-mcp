@@ -98,7 +98,8 @@ export function refersBack(text: string): string | null {
   const words = text.trim();
   const m = FIRST_WORD.exec(words);
   if (!m || !REFERRING.has(m[1].toLowerCase())) return null;
-  const after = words.slice(m[0].length - m[2].length);
+  // Past the mark that closes emphasis on the word: "*It* [the threat] involves…".
+  const after = words.slice(m[0].length - m[2].length).replace(/^[*_]+/, "");
   const rest = after.trimStart();
   if (rest.startsWith("[")) return null;
   if (RELATIVE_HEAD.test(m[1]) && RELATIVE.test(rest)) return null;

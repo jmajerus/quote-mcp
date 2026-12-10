@@ -96,10 +96,12 @@ Only a reader can tell, so the agent that chooses the quote judges it, and the t
 - **Choosing.** `add_quote`'s description gives the standard: the shortest unbroken run the author would recognize as
   their own view if it were read alone. The comment says what the passage does in the author's argument, and why it
   bears on what it's cited for.
-- **Saving.** A verified save, or a lengthening, answers with `context`: `before` and `after`, the two sentences on each
+- **Saving.** A verified save, a lengthening, or a quote already saved by an agent answers with `context`: `before` and `after`, the two sentences on each
   side of the quote in the book or paper (null where there's nothing), and `ask`, which puts the question again. If the
   quote needs them, the agent lengthens it with `extends`. `context` is left out when the pages can't be read in a few
-  seconds; the quote is saved either way. A person saving from a reader isn't asked, having the page in front of them.
+  seconds, or no longer have the quote's words where its anchor says; the quote is saved either way. It's left out too
+  for a quote a person saved, edited, or promoted, which has been judged, and which an agent can't lengthen. A person
+  saving from a reader isn't asked, having the page in front of them.
 
 Where a quote is better explained than lengthened, an agent can propose a bracketed clarification with
 `propose_quote_fix` ("It [avoiding this threat] involves…"), which a person accepts. On a verified quote a proposal can

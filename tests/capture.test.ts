@@ -1115,6 +1115,25 @@ describe("the sentences around a quote an agent saves", () => {
     expect(r).toMatchObject({ extended: id, context: { before: "Something else. The last page ended here." } });
   });
 
+  it("come with a quote already saved, whose first answer the agent may not have seen", async () => {
+    const context = { before: "The last page ended here. Mobbing is an emotional assault.", after: "But it can be stopped. Often it isn't." };
+    const { id } = saved(await addQuote(db, { work: "main:42", text: TEXT, request_id: "once" }, options()));
+    expect(await addQuote(db, { work: "main:42", text: TEXT, request_id: "once" }, options())).toMatchObject({ saved: false, quote: { id }, context });
+    expect(await addQuote(db, { work: "main:42", text: TEXT }, options())).toMatchObject({ saved: false, quote: { id }, context });
+    expect(await addQuote(db, { work: "main:42", text: TEXT, extends: id }, options())).toMatchObject({ saved: false, quote: { id }, context });
+    // Not once a person has approved it: it's been judged, and an agent can't lengthen it.
+    promote(db, id, "owner@example.com");
+    expect(await addQuote(db, { work: "main:42", text: TEXT }, options())).not.toHaveProperty("context");
+  });
+
+  it("aren't given when the quote's words aren't where its anchor says", async () => {
+    const { id } = saved(await addQuote(db, { work: "main:42", text: TEXT }, options()));
+    corpus.pages = async () => [{ page: 40, text: `A new preface. ${PAGE}` }];
+    const r = await addQuote(db, { work: "main:42", text: TEXT }, options());
+    expect(r).toMatchObject({ saved: false, quote: { id } });
+    expect(r).not.toHaveProperty("context");
+  });
+
   it("are left out, with the quote saved all the same, when the pages can't be read", async () => {
     corpus.pages = async () => {
       throw new CorpusError(0, "unreachable");

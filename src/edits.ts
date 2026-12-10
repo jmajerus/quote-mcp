@@ -167,7 +167,7 @@ export function proposeFix(db: DB, args: ProposeArgs, actor: string) {
       if (text.length > MAX_TEXT) throw new ToolError(`The proposed text is ${text.length} characters; the limit is ${MAX_TEXT}.`);
       // A verified quote's words are the book's: a proposal may add a bracketed clarification, and leave nothing out.
       if (q.status === "verified" && !onlyBrackets(text, now_.text)) {
-        throw new ToolError(`${args.id} was checked against its Calibre book, so its text is the book's. A proposal can add only [a bracketed clarification]. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
+        throw new ToolError(`${args.id} was checked against its book or paper, so its words are the source's. A proposal can add only [a bracketed clarification]. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
       }
       if (text !== now_.text) change.text = text;
     }
@@ -399,7 +399,7 @@ export function editQuote(db: DB, args: EditArgs, editor: string) {
       if (text.length > MAX_TEXT) throw new ToolError(`The text is ${text.length} characters; the limit is ${MAX_TEXT}.`);
       if (text !== now_.text) {
         if (q.status === "verified" && !bookTexts(db, args.id, now_.text).some((book) => fromBook(text, book))) {
-          throw new ToolError(`Quote ${args.id} was checked against its Calibre book, so its words are the book's. Your own marks can be added: [brackets], *emphasis*, and … for words left out; spacing and line breaks can change. Anything else that changes the words is refused.`);
+          throw new ToolError(`Quote ${args.id} was checked against its book or paper, so its words are the source's. Your own marks can be added: [brackets], *emphasis*, and … for words left out; spacing and line breaks can change. Anything else that changes the words is refused.`);
         }
         change.text = text;
       }
@@ -453,7 +453,7 @@ export function reviewProposal(db: DB, id: number, decision: "accept" | "reject"
       if (stale.length) throw new ToolError(`Quote ${p.quote_id}'s ${stale.join(" and ")} changed after proposal ${id} was made; reject it, and propose again from the quote as it is.`);
       const c = p.change;
       if (c.text !== undefined && q.status === "verified" && !onlyBrackets(c.text, current.text)) {
-        throw new ToolError(`Quote ${p.quote_id} was checked against its Calibre book after proposal ${id} was made, so its text is the book's; reject the proposal.`);
+        throw new ToolError(`Quote ${p.quote_id} was checked against its book or paper after proposal ${id} was made, so its words are the source's; reject the proposal.`);
       }
       applyFields(db, q, c, reviewer, stamp);
       history(db, p.quote_id, "edited", p.before, c, reviewer, `accepted proposal ${id} by ${p.proposer}: ${p.rationale}${note ? ` (${note})` : ""}`);
