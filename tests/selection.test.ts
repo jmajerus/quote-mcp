@@ -8,19 +8,20 @@ import { readIntro } from "../src/intro.js";
 import { snapshotSite } from "../src/published-sqlite.js";
 import { stamp } from "../src/provenance.js";
 import { getQuote, searchQuotes } from "../src/queries.js";
-import { promote, publicChoice, refreshSentences, sentenceBounds } from "../src/selection.js";
+import { promote, publicChoice, refersBack, refreshSentences, sentenceBounds } from "../src/selection.js";
+import { openDb } from "../src/db.js";
 import { buildSnapshot } from "../src/snapshot.js";
-import { publicLabel, renderAdmin, savePromotion } from "../src/web.js";
+import { publicLabel, renderAdmin, savePromotion, saveReadsAlone } from "../src/web.js";
 import { makeStore } from "./fixture.js";
 
 describe("sentenceBounds", () => {
   it("reads a verified quote's bounds from the book text around it, not its shape", () => {
     // A whole clause opening in lowercase, run on from a sentence already begun.
     expect(sentenceBounds("collaboration consists in generating possibility.", { prefix: "In other words, ", suffix: " The second" }))
-      .toEqual({ starts: false, ends: true, judged_by: "source" });
+      .toEqual({ starts: false, ends: true, judged_by: "source", refers_back: null });
     // Capitalized and stopped, and the book agrees.
     expect(sentenceBounds("Hence, eradicating it is hopeless.", { prefix: "the end of it. ", suffix: "\nNext" }))
-      .toEqual({ starts: true, ends: true, judged_by: "source" });
+      .toEqual({ starts: true, ends: true, judged_by: "source", refers_back: "Hence" });
     // A capital after a comma is mid-sentence (a name).
     expect(sentenceBounds("Dante appears as blind.", { prefix: "in Part III, ", suffix: " So" }).starts).toBe(false);
   });
@@ -29,13 +30,13 @@ describe("sentenceBounds", () => {
     expect(sentenceBounds("It dates to 4500 B.C.E.", { prefix: "old. ", suffix: " and was lost" }).ends).toBe(false);
     expect(sentenceBounds("It dates to 4500 B.C.E", { prefix: "old. ", suffix: ". Then" }).ends).toBe(true);
     expect(sentenceBounds("are said to date back to around 4500", { prefix: "which ", suffix: " B.C.E. and" }))
-      .toEqual({ starts: false, ends: false, judged_by: "source" });
+      .toEqual({ starts: false, ends: false, judged_by: "source", refers_back: null });
   });
 
   it("falls back to the words' shape on a side with no book text, and with no anchor", () => {
-    expect(sentenceBounds("Top of a page.", { prefix: "", suffix: " More" })).toEqual({ starts: true, ends: true, judged_by: "source" });
-    expect(sentenceBounds("“Everyone deserves dignity.”", null)).toEqual({ starts: true, ends: true, judged_by: "shape" });
-    expect(sentenceBounds("having become literally blind", null)).toEqual({ starts: false, ends: false, judged_by: "shape" });
+    expect(sentenceBounds("Top of a page.", { prefix: "", suffix: " More" })).toEqual({ starts: true, ends: true, judged_by: "source", refers_back: null });
+    expect(sentenceBounds("“Everyone deserves dignity.”", null)).toEqual({ starts: true, ends: true, judged_by: "shape", refers_back: null });
+    expect(sentenceBounds("having become literally blind", null)).toEqual({ starts: false, ends: false, judged_by: "shape", refers_back: null });
     expect(sentenceBounds("… and so it ends.", null).starts).toBe(false);
     expect(sentenceBounds("It trails off …", null).ends).toBe(false);
   });
@@ -232,3 +233,60 @@ describe("the admin's public labels", () => {
     expect(renderAdmin(db, "/admin/quotes", new URLSearchParams(), [], null, site())).not.toContain('class="result public"');
   });
 });
+
+describe("a quote's opening word that points back", () => {
+  it("is a referring word first, as written, unless a bracketed clarification follows it", () => {
+    expect(refersBack("It involves recognizing how alienation sets us free.")).toBe("It");
+    expect(refersBack("“This is the point,” she said.")).toBe("This");
+    expect(refersBack("However, the reverse holds.")).toBe("However");
+    expect(refersBack("*They* were wrong.")).toBe("They");
+    expect(refersBack("It [avoiding this threat] involves recognizing…")).toBeNull();
+    expect(refersBack("[Avoiding this threat] involves recognizing…")).toBeNull();
+    expect(refersBack("Avoiding this threat requires changing our relationship to alienation.")).toBeNull();
+    expect(refersBack("Italy is a peninsula.")).toBeNull();
+    expect(refersBack("… and it ends.")).toBeNull();
+    // An "it" that stands for the clause after it, and the head of a relative clause, point to nothing before.
+    expect(refersBack("It's hard to forgive someone who is abusive. It's even harder…")).toBeNull();
+    expect(refersBack("It is one of the tragedies of many organizations that the people…")).toBeNull();
+    expect(refersBack("It turns out that a surprisingly high percentage of jobs are idiosyncratic.")).toBeNull();
+    expect(refersBack("It is only as alienated beings that we can find ourselves where we aren’t.")).toBeNull();
+    expect(refersBack("It's absurd! We don't want for evidence that…")).toBe("It");
+    expect(refersBack("Those who question the legitimacy of the corporation…")).toBeNull();
+    expect(refersBack("That which can be told about an individual…")).toBeNull();
+    expect(refersBack("Those were the days.")).toBe("Those");
+  });
+
+  it("doesn't hold a quote back from the public site", () => {
+    const id = addQuote("It involves recognizing how alienation is what sets us free.", false, { prefix: "the end. ", suffix: " Next" });
+    expect(publicChoice(db, id)).toMatchObject({ shown: true, sentence: { refers_back: "It" } });
+  });
+
+  it("shows on the quote page with a button that takes it off the worklist", () => {
+    const id = addQuote("They were wrong about everything.", false);
+    expect(getQuote(db, id).flags).toContain("refers_back");
+    expect(renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())).toContain(`action="/admin/quotes/${id}/reads-alone"><button>Reads on its own</button>`);
+    expect(saveReadsAlone(db, `/admin/quotes/${id}/reads-alone`, "owner@example.com")).toEqual({ redirect: `/admin/quotes/${id}` });
+    expect(getQuote(db, id).flags).not.toContain("refers_back");
+    expect(renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())).not.toContain("/reads-alone");
+    expect(getQuote(db, id).history).toContainEqual(expect.objectContaining({ kind: "reads_alone", actor: "owner@example.com" }));
+    expect(saveReadsAlone(db, "/admin/quotes/999999/reads-alone", "owner@example.com")).toMatchObject({ status: 400 });
+  });
+
+  it("is checked again on opening a store whose sentence checks were made before it was kept", () => {
+    const file = path.join(dir, "before-refers-back.db");
+    const old = openDb(file);
+    const at = "2026-11-22T00:00:00.000Z";
+    const work = old.prepare("INSERT INTO works (title, match, created_at, updated_at) VALUES ('W', 'unmatched', ?, ?) RETURNING id").pluck().get(at, at) as number;
+    const id = old.prepare(`INSERT INTO quotes (kind, work_id, text, text_key, status, created_at, updated_at, sentence)
+      VALUES ('quote', ?, 'It runs on.', 'itrunson', 'transcribed', ?, ?, ?) RETURNING id`).pluck()
+      .get(work, at, at, JSON.stringify({ starts: true, ends: true, judged_by: "shape" })) as number;
+    old.close();
+    const db2 = openDb(file);
+    try {
+      expect(JSON.parse(db2.prepare("SELECT sentence FROM quotes WHERE id = ?").pluck().get(id) as string)).toEqual({ starts: true, ends: true, judged_by: "shape", refers_back: "It" });
+    } finally {
+      db2.close();
+    }
+  });
+});
+

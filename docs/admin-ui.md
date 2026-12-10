@@ -57,6 +57,10 @@ number as a word.
   check suspects, and where it came from (the old site, a Zotero note). **Accept** beside an unknown
   word (one the word list doesn't have, such as `experiential`) treats that word as real, on this quote
   and on the others that flag it.
+- **Opening**, when the first word may point back to words before the quote ("It", "This", "However"): what to do
+  about it, and **Reads on its own**, which takes the quote off the worklist until its opening words change. Otherwise
+  **Edit** and add what the word refers to in brackets after it, or quote from earlier. See
+  [A quote that opens by pointing back](tools.md#a-quote-that-opens-by-pointing-back).
 - The citation: the Pandoc form, what to check, and the CSL JSON.
 - Proposed changes from agents, before and after, with the command that accepts one.
 - Its history.
@@ -136,3 +140,4 @@ that meaning in Open English WordNet; see [wordnet.md](wordnet.md)), and its quo
 | Works not in Zotero yet | Works to file in Zotero |
 | Tags that aren't concepts | Tags no concept matches, as candidate concepts |
 | No page or location, possible OCR errors, unbalanced quotation marks, commentary mixed in, chapter authors to check, Kindle locations, concepts only in the title attribute, compound tags | Quotes by flag (see [Importing](importing.md#flags)) |
+| Quotes opening with a word that points back | Quotes whose first word may need the sentence before it, until a person marks one **Reads on its own** or adds a bracketed clarification |

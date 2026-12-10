@@ -1,6 +1,6 @@
 import type { DB } from "./db.js";
 import { getMeta, now, setMeta } from "./db.js";
-import { type CorpusClient, CorpusError, type Verified } from "./capture.js";
+import { type CorpusClient, CorpusError, type SourcePage, type Verified } from "./capture.js";
 
 /**
  * papers-mcp: the text of Zotero items' PDFs (papers-mcp's PLAN.md, stage 5). It answers the same API as corpus-mcp
@@ -90,6 +90,8 @@ export function papersClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000
     },
     anchor: (quoteId, anchor) => request("POST", "/api/anchors", { quote_id: quoteId, anchor }),
     anchorChanges: (since) => request("GET", `/api/anchors/changes?since=${since}`),
+    // The Reader's pages, which papers-mcp serves on its admin path (LAN only, as this client is).
+    pages: async (attachment, start, count) => ((await request("GET", `/admin/papers/${encodeURIComponent(attachment)}/pages?start=${start}&count=${count}`)) as { pages: SourcePage[] }).pages,
     // papers-mcp keeps no quotes of its own: there's nothing to take over.
     quotes: async () => [],
     dropAnchor: async (quoteId) => {

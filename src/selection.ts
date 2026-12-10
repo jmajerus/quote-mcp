@@ -31,6 +31,8 @@ export interface SentenceBounds {
   ends: boolean;
   /** source: from the book text around a verified quote; shape: from the words alone (a paper book's quote). */
   judged_by: "source" | "shape";
+  /** The first word, as written, when it points back to words before the quote ("It", "This", "However"); else null. */
+  refers_back: string | null;
 }
 
 const OPENERS = `\\s"'“‘(\\[*_`;
@@ -63,10 +65,72 @@ export function sentenceBounds(text: string, anchor: Context | null): SentenceBo
   const ends = suffix === null
     ? shapeEnds(words)
     : (shapeEnds(words) && !LOWER_AFTER.test(suffix)) || (!SHAPE_END.test(words) && STOP_AFTER.test(suffix));
-  return { starts, ends, judged_by: prefix !== null || suffix !== null ? "source" : "shape" };
+  return { starts, ends, judged_by: prefix !== null || suffix !== null ? "source" : "shape", refers_back: refersBack(words) };
 }
 
 export const isWholeSentence = (b: SentenceBounds) => b.starts && b.ends;
+
+/**
+ * Words that, opening a quote, usually point back to something before it: a pronoun or demonstrative whose referent
+ * is in an earlier sentence ("It involves recognizing…"), or a word that answers or follows one ("However", "Thus").
+ * Some don't ("It is a little after midnight"), so the check is a hint for a person, never a hold; the commonest of
+ * those, an "it" standing for a clause after it and the head of a relative clause, are left out (refersBack).
+ */
+const REFERRING = new Set([
+  "it", "its", "this", "these", "that", "those", "they", "them", "their", "he", "him", "his", "she", "her", "such",
+  "and", "but", "however", "thus", "therefore", "hence", "so", "yet", "moreover", "furthermore", "nevertheless",
+  "nonetheless", "consequently", "accordingly", "instead",
+]);
+const FIRST_WORD = new RegExp(`^[${OPENERS}]*(\\p{L}+)(.?)`, "u");
+/** "Those who…", "That which…", "He who…": the word is the head of a relative clause that follows, not a pointer back. */
+const RELATIVE_HEAD = /^(?:those|that|he|she|they)$/i;
+const RELATIVE = /^(?:who|whom|whose|which|that|being)\b/i;
+/**
+ * "It's hard to forgive…", "It is one of the tragedies… that…", "It turns out that…": an "it" that stands for the
+ * clause after it (extraposition, a cleft), with nothing before it to refer to. Read from the first sentence alone.
+ */
+const DUMMY_IT = /^(?:'s|’s|is|isn't|isn’t|was|wasn't|wasn’t|seems|seemed|appears|turns out|might|may|must|ought|would|could|will)\b/i;
+const CLAUSE_AFTER = /\b(?:to|that|whether|how|what|why|when|who)\b/i;
+
+/**
+ * The quote's first word when it refers back to words before the quote, as written; null when it doesn't, or when a
+ * bracketed clarification follows it ("It [avoiding this threat] involves…"), which names what it refers to.
+ */
+export function refersBack(text: string): string | null {
+  const words = text.trim();
+  const m = FIRST_WORD.exec(words);
+  if (!m || !REFERRING.has(m[1].toLowerCase())) return null;
+  const after = words.slice(m[0].length - m[2].length);
+  const rest = after.trimStart();
+  if (rest.startsWith("[")) return null;
+  if (RELATIVE_HEAD.test(m[1]) && RELATIVE.test(rest)) return null;
+  if (/^it$/i.test(m[1])) {
+    const sentence = after.split(/[.!?…]["'”’)\]]*(?:\s|$)/u)[0];
+    if (DUMMY_IT.test(sentence.replace(/^\s+/, "")) && CLAUSE_AFTER.test(sentence)) return null;
+  }
+  return m[1];
+}
+
+/** SQL: the record q's first word when it refers back (refersBack, kept in quotes.sentence) and no person has read it as standing alone since its opening last changed; else NULL. */
+export const REFERS_BACK_SQL = `(CASE WHEN json_extract(q.sentence, '$.refers_back') IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM history r WHERE r.quote_id = q.id AND r.kind = 'reads_alone' AND r.after = q.text_key)
+  THEN json_extract(q.sentence, '$.refers_back') END)`;
+
+/**
+ * A person's word that a quote opening with a referring word ("It …") reads well on its own, kept in its history with
+ * the quote's text key: the quote leaves the refers_back worklist until its opening words change.
+ */
+export function readsAlone(db: DB, id: number, actor: string, reason?: string): void {
+  db.transaction(() => {
+    const q = db.prepare("SELECT text_key, sentence FROM quotes WHERE id = ?").get(id) as { text_key: string; sentence: string | null } | undefined;
+    if (!q) throw new ToolError(`No quote or note ${id}.`);
+    const word = q.sentence ? (JSON.parse(q.sentence) as Partial<SentenceBounds>).refers_back : null;
+    if (!word) throw new ToolError(`Quote ${id} doesn't open with a word that refers back.`);
+    if (db.prepare("SELECT 1 FROM history WHERE quote_id = ? AND kind = 'reads_alone' AND after = ?").get(id, q.text_key)) return;
+    db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(id, now(), "reads_alone", word, q.text_key, actor, reason?.trim() || `Reads on its own, though it opens with “${word}”`);
+  })();
+}
 
 export interface Promotion { by: string; at: string; reason: string | null }
 

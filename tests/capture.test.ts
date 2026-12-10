@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, zoteroRefresher } from "../src/capture.js";
+import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, sentencesBefore, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, zoteroRefresher } from "../src/capture.js";
 import http from "node:http";
 import { ToolError } from "../src/common.js";
 import { bookQuotes, handleCorpusQuotes } from "../src/corpus-api.js";
-import { deleteQuote, editQuote } from "../src/edits.js";
+import { deleteQuote, editQuote, proposeFix, reviewProposal } from "../src/edits.js";
 import type { DB } from "../src/db.js";
 import { holdingsCounts } from "../src/holdings.js";
-import { promote } from "../src/selection.js";
+import { promote, readsAlone, refreshSentences } from "../src/selection.js";
 import { runImport } from "../src/import.js";
 import { calibreAuthor, chapterLocator, citeQuote, getQuote, searchQuotes, worklist } from "../src/queries.js";
 import { drupal, makeStore } from "./fixture.js";
@@ -37,6 +37,7 @@ class FakeCorpus implements CorpusClient {
   /** Errors the next anchor POSTs throw, in order. */
   anchorErrors: CorpusError[] = [];
   booksFeed?: CorpusClient["booksFeed"];
+  pages?: CorpusClient["pages"];
 
   async verify(r: { book: string; text: string; file_page?: number }): Promise<Verified> {
     this.verified.push(r);
@@ -96,7 +97,7 @@ describe("add_quote", () => {
     const r = await addQuote(db, { work: `zotero:${PRIMARY}/MOBB0001`, text: "It begins when an individual becomes the TARGET", page: "40", tags: ["mobbing", "project:on-curiosity"] }, options());
     const q = saved(r);
     expect(r).toMatchObject({ saved: true, status: "verified", anchored: true });
-    expect(q).toMatchObject({ text: "It begins when an individual becomes the target", status: "verified", locator: "p. 40", flags: [] });
+    expect(q).toMatchObject({ text: "It begins when an individual becomes the target", status: "verified", locator: "p. 40", flags: ["refers_back"] });
     expect(q.work?.title).toMatch(/^Mobbing/);
     expect(q.tags.map((t) => [t.tag, !!t.concept])).toEqual([["mobbing", true], ["project:on-curiosity", false]]);
     expect(corpus.verified).toEqual([{ book: `zotero:${PRIMARY}/MOBB0001`, text: "It begins when an individual becomes the TARGET", file_page: 40 }]);
@@ -350,7 +351,7 @@ describe("lengthening a saved quote (add_quote's extends)", () => {
   it("posts only the new anchor when corpus-mcp couldn't take it at once", async () => {
     const id = await fragment();
     corpus.anchorErrors = [0, 1, 2].map(() => new CorpusError(0, "unreachable"));
-    expect(await addQuote(db, { work: "main:42", text: LONG, extends: id }, options())).toMatchObject({ saved: true, anchored: false, quote: { flags: ["anchor_missing"] } });
+    expect(await addQuote(db, { work: "main:42", text: LONG, extends: id }, options())).toMatchObject({ saved: true, anchored: false, quote: { flags: ["anchor_missing", "refers_back"] } });
     corpus.anchors.clear();
     expect(await retryAnchors(db, corpus)).toEqual({ tried: 1, stored: 1 });
     expect(corpus.anchors.get(id)).toMatchObject({ text: LONG });
@@ -1082,3 +1083,69 @@ describe("pages relabelled and letters restored in corpus-mcp", () => {
     expect(() => editQuote(db, { id, text: "This tangible thing is the subject." }, "jo@example.org")).toThrow();
   });
 });
+
+describe("a quote that opens with a word pointing back", () => {
+  it("answers with the sentences before it in the book, and a warning that says what to do", async () => {
+    const asked: [string, number, number][] = [];
+    corpus.pages = async (book, start, count) => {
+      asked.push([book, start, count]);
+      return [{ page: 39, text: "The last page ended here. Its last sentence runs on" }, { page: 40, text: PAGE }];
+    };
+    const r = await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options());
+    expect(asked).toEqual([["main:42", 39, 2]]);
+    expect(r.refers_back).toEqual({ word: "It", before: "The last page ended here. Its last sentence runs on Mobbing is an emotional assault." });
+    expect((r.warnings as string[]).join(" ")).toMatch(/opens with “It”.*before it: “The last page .* assault\.”.*extends.*propose_quote_fix/);
+    expect(citeQuote(db, saved(r).id).warnings.join(" ")).toMatch(/opens with “It”/);
+  });
+
+  it("still warns when the pages can't be read, and says nothing for a quote that stands alone", async () => {
+    corpus.pages = async () => {
+      throw new CorpusError(0, "unreachable");
+    };
+    const r = await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options());
+    expect(r.refers_back).toEqual({ word: "It", before: null });
+    const alone = await addQuote(db, { work: "main:7", text: "Work is a story we tell ourselves." }, options());
+    expect(alone.saved).toBe(true);
+    expect(alone.refers_back).toBeUndefined();
+    expect((alone.warnings as string[]).join(" ")).not.toMatch(/opens with/);
+  });
+
+  it("takes the last sentences before the quote's start, across the page before", () => {
+    const pages = [{ page: 1, text: "First. Second sentence" }, { page: 2, text: "goes on here. Third one. It starts" }];
+    expect(sentencesBefore(pages, { start_page: 1, start_offset: 25 })).toBe("Second sentence goes on here. Third one.");
+    expect(sentencesBefore(pages, { start_page: 0, start_offset: 7 })).toBe("First.");
+    expect(sentencesBefore([], { start_page: 0, start_offset: 7 })).toBeNull();
+  });
+
+  it("is on the refers_back worklist until a person reads it as standing alone, or adds what it refers to", async () => {
+    const r = await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options());
+    const id = saved(r).id;
+    const listed = () => (worklist(db, "refers_back") as { quotes: { id: number }[] }).quotes.map((q) => q.id);
+    expect(listed()).toContain(id);
+    expect(searchQuotes(db, { flag: "refers_back" }).quotes.map((q) => q.id)).toContain(id);
+
+    readsAlone(db, id, "owner@example.com");
+    readsAlone(db, id, "owner@example.com");
+    expect(listed()).not.toContain(id);
+    expect(getQuote(db, id).flags).not.toContain("refers_back");
+    expect(db.prepare("SELECT COUNT(*) FROM history WHERE quote_id = ? AND kind = 'reads_alone'").pluck().get(id)).toBe(1);
+
+    // A bracketed clarification after the word says what it refers to, so the quote isn't listed either.
+    const other = saved(await addQuote(db, { work: "main:7", text: "Work is a story we tell ourselves." }, options())).id;
+    db.prepare("UPDATE quotes SET text = 'This [work] is a story we tell ourselves.' WHERE id = ?").run(other);
+    refreshSentences(db);
+    expect(getQuote(db, other).flags).not.toContain("refers_back");
+    expect(() => readsAlone(db, other, "owner@example.com")).toThrow(/doesn't open with a word that refers back/);
+  });
+
+  it("can be given a bracketed clarification by a proposal a person accepts, but not other words", async () => {
+    const id = saved(await addQuote(db, { work: "main:42", text: "It begins when an individual becomes the target" }, options())).id;
+    expect(() => proposeFix(db, { id, text: "Mobbing begins when an individual becomes the target", rationale: "Name it." }, "agent")).toThrow(/only your own marks/);
+    const { proposal } = proposeFix(db, { id, text: "It [mobbing] begins when an individual becomes the target", rationale: "Say what It is." }, "agent");
+    expect(getQuote(db, id).text).toBe("It begins when an individual becomes the target");
+    reviewProposal(db, proposal.id, "accept", "owner@example.com");
+    expect(getQuote(db, id)).toMatchObject({ text: "It [mobbing] begins when an individual becomes the target", status: "verified" });
+    expect(getQuote(db, id).flags).not.toContain("refers_back");
+  });
+});
+

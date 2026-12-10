@@ -39,7 +39,7 @@ Every argument is optional, and they combine.
 | `tag` | An exact tag, including tags that aren't concepts. |
 | `author` | Part of an author's name, a chapter author, or an attribution. |
 | `work` | Part of a work's title, its Zotero item key, or its citekey. |
-| `flag` | One of the import's flags, such as `no_locator` or `ocr_suspect` (see [Importing](importing.md#flags)). |
+| `flag` | One of the import's flags, such as `no_locator` or `ocr_suspect` (see [Importing](importing.md#flags)), or `refers_back` (see [A quote that opens by pointing back](#a-quote-that-opens-by-pointing-back)). |
 | `status` | `transcribed`, `verified`, `unparsed`, or `any`. By default everything but `unparsed`. |
 | `kind` | `quote`, `note`, or `any` (the default). |
 | `limit`, `offset` | Up to 100 a page; 20 by default. |
@@ -59,8 +59,8 @@ item's), or else the one corpus-mcp proposes; `csl` is built from the Calibre me
 which key it is and that the work isn't filed yet. The import refreshes corpus-mcp's record of these books
 from its books feed. Only a work imported from the old site is cited from that site's record. `item_type` is the stored Zotero type. CSL `type` is Zotero's type for that
 item, so a journal article is an article and a podcast is a broadcast. An item type Zotero does not map is
-a document. `warnings` says what to check first: no page, possible OCR errors, a work
-not yet filed in Zotero. When a work has several editions in Zotero, `editions` lists each one's citekey;
+a document. `warnings` says what to check first: no page, possible OCR errors, a first word that may point back to
+words before the quote, a work not yet filed in Zotero. When a work has several editions in Zotero, `editions` lists each one's citekey;
 cite the edition the page number belongs to. On a note, it gives the work and the place, and says there's
 no quotation to cite.
 
@@ -83,5 +83,27 @@ longer text lengthens that quote in place, instead of saving a second copy besid
   can quote the old words as a run of the new.
 - Only a verified quote an agent saved, that no person has edited or promoted, can be lengthened. For any other the
   error is `not-extendable` and nothing changes: a person's quote, or one a person approved, changes only by their hand
-  (`propose_quote_fix`, which can't change a verified quote's words).
+  (`propose_quote_fix`, which can add only marks to a verified quote's words).
 - The answer is `add_quote`'s, with `extended: <number>`. A retry with the same `request_id` returns the quote.
+
+## A quote that opens by pointing back
+
+A quote can start and end at sentence boundaries and still lean on the sentence before it: "It involves recognizing
+how alienation…" doesn't say what "It" is. When a quote's first word is one that usually points back (a pronoun or
+demonstrative such as *it*, *this*, *they*, *such*, or a linking word such as *however*, *thus*, *but*), quote-mcp
+says so, and does the looking for the agent:
+
+- `add_quote`'s answer adds `refers_back`: `{ word, before }`, where `before` is the last two sentences before the
+  quote in the book or paper (read from corpus-mcp's or papers-mcp's pages; null when they can't be read), and a
+  warning that says what to do. If a reader needs what the word refers to, lengthen the quote to start earlier
+  (`extends`), or propose a bracketed clarification after the word with `propose_quote_fix`:
+  "It [avoiding this threat] involves…". The brackets are the writer's own marks, so a verified quote keeps the book's
+  words. If the quote reads well on its own, there's nothing to do: nothing is refused, and many such openings are
+  fine ("It is a little after midnight."). An "it" that stands for the clause after it ("It's hard to forgive…",
+  "It turns out that…") and the head of a relative clause ("Those who…") aren't flagged.
+- The quote carries the flag `refers_back` in search results, `get_quote`, and `cite_quote`, whose warning reminds a
+  writer citing it to say in their own sentence what the word refers to.
+- The check isn't a hold: the public site doesn't take it into account. A person reviews the quotes on the
+  `refers_back` worklist, and marks one **Reads on its own** on its admin page, or adds the clarification. Either
+  takes it off the list. A quote whose opening words change is checked again.
+

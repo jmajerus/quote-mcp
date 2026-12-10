@@ -165,7 +165,11 @@ export function proposeFix(db: DB, args: ProposeArgs, actor: string) {
       if (q.kind === "note") throw new ToolError(`${args.id} is a note, with no quoted text.`);
       if (!text) throw new ToolError("The proposed text is empty.");
       if (text.length > MAX_TEXT) throw new ToolError(`The proposed text is ${text.length} characters; the limit is ${MAX_TEXT}.`);
-      if (q.status === "verified") throw new ToolError(`${args.id} was checked against its Calibre book, so its text is the book's. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
+      // A verified quote's words are the book's: a proposal may add only the marks a person's edit may (fromBook),
+      // such as a bracketed clarification of what an opening "It" refers to.
+      if (q.status === "verified" && text !== now_.text && !bookTexts(db, args.id, now_.text).some((book) => fromBook(text, book))) {
+        throw new ToolError(`${args.id} was checked against its Calibre book, so its text is the book's. A proposal can add only your own marks: [a bracketed clarification], *emphasis*, and … for words left out. To lengthen a quote an agent saved to the complete passage, use add_quote with extends; to quote a different passage, save it with add_quote.`);
+      }
       if (text !== now_.text) change.text = text;
     }
     if (args.page_label !== undefined) {
@@ -436,8 +440,9 @@ export function reviewProposal(db: DB, id: number, decision: "accept" | "reject"
       const stale = (Object.keys(p.before) as (keyof Fields)[]).filter((k) => current[k] !== p.before[k]);
       if (stale.length) throw new ToolError(`Quote ${p.quote_id}'s ${stale.join(" and ")} changed after proposal ${id} was made; reject it, and propose again from the quote as it is.`);
       const c = p.change;
-      if (c.text !== undefined && q.status === "verified") {
-        throw new ToolError(`Quote ${p.quote_id} was checked against its Calibre book after proposal ${id} was made, so its text is the book's; reject the proposal.`);
+      // A verified quote takes only a proposal that adds marks to the book's words (proposeFix's rule, checked again).
+      if (c.text !== undefined && q.status === "verified" && !bookTexts(db, p.quote_id, current.text).some((book) => fromBook(c.text!, book))) {
+        throw new ToolError(`Quote ${p.quote_id} was checked against its Calibre book, so its text is the book's, and proposal ${id} changes more than your own marks; reject the proposal.`);
       }
       applyFields(db, q, c, reviewer, stamp);
       history(db, p.quote_id, "edited", p.before, c, reviewer, `accepted proposal ${id} by ${p.proposer}: ${p.rationale}${note ? ` (${note})` : ""}`);

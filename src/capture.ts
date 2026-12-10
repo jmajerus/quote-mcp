@@ -10,7 +10,7 @@ import { quoteKey, yearOf } from "./text.js";
 import { absorbWork } from "./rematch.js";
 import { syncLibrary } from "./sync.js";
 import { type ApiItem, ZoteroClient, needsKey, zoteroConfig } from "./zotero.js";
-import { PROMOTED, refreshSentences } from "./selection.js";
+import { PROMOTED, refersBack, refreshSentences } from "./selection.js";
 import { type ItemRef, type PapersClient, hasPaper, keepsAnchor } from "./papers.js";
 
 /**
@@ -74,6 +74,36 @@ export interface CorpusClient {
   quotes(): Promise<CorpusQuote[]>;
   /** The books feed (GET /api/holdings/books), or null when it hasn't changed since the ETag given. */
   booksFeed?(etag?: string): Promise<{ etag: string | null; books: Book[] } | null>;
+  /**
+   * Pages of text, numbered from 1, the Reader's way (corpus-mcp's GET /api/books/:book/pages; papers-mcp's
+   * /admin/papers/:attachment/pages). `source` is the book id, or for a paper the anchor's attachment.
+   */
+  pages?(source: string, start: number, count: number): Promise<SourcePage[]>;
+}
+
+export interface SourcePage { page: number; text: string }
+
+/** How much of the text before a quote add_quote returns: this many sentences, cut to this many characters. */
+const BEFORE_SENTENCES = 2;
+const BEFORE_CHARS = 600;
+/** A sentence's end: its stop, any closing quote or bracket, then space. */
+const SENTENCE_END = /[.!?…]["'”’)\]]*\s+/gu;
+
+/**
+ * The last sentences before a quote, from the page it starts on and the one before (pages as the source's pages
+ * answer gives them), or null when they aren't there. Where a quote opens with "It", these say what "It" is.
+ */
+export function sentencesBefore(pages: SourcePage[], anchor: Record<string, unknown>): string | null {
+  const start = anchor.start_page, offset = anchor.start_offset;
+  if (typeof start !== "number" || typeof offset !== "number") return null;
+  const here = pages.find((p) => p.page === start + 1);
+  if (!here) return null;
+  const text = `${pages.find((p) => p.page === start)?.text ?? ""}\n${here.text.slice(0, offset)}`.replace(/\s+/g, " ").trim();
+  if (!text) return null;
+  const ends = [...text.matchAll(SENTENCE_END)].map((m) => m.index + m[0].length).filter((i) => i < text.length);
+  const from = ends.length >= BEFORE_SENTENCES ? ends[ends.length - BEFORE_SENTENCES] : 0;
+  const before = text.slice(from);
+  return before.length > BEFORE_CHARS ? `…${before.slice(before.length - BEFORE_CHARS).replace(/^\S*\s/, "")}` : before;
 }
 
 /** corpus-mcp's base URL from CORPUS_BASE, or null when it's "off". */
@@ -129,6 +159,7 @@ export function corpusClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000
     },
     anchor: (quoteId, anchor) => request("POST", "/api/anchors", { quote_id: quoteId, anchor }),
     anchorChanges: (since) => request("GET", `/api/anchors/changes?since=${since}`),
+    pages: async (book, start, count) => ((await request("GET", `/api/books/${encodeURIComponent(book)}/pages?start=${start}&count=${count}`)) as { pages: SourcePage[] }).pages,
     // corpus-mcp gives at most 200 a page; read on until total.
     quotes: async () => {
       const all: CorpusQuote[] = [];
@@ -567,7 +598,31 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (takenOver) return { saved: false, taken_over: true, reason: "The work already had these words; corpus-mcp's quote was joined to it.", anchored, warnings, ...sourceOf(db, id), book: plan.book, quote: getQuote(db, id) };
   if (plan.status === "verified" && !plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
   if (plan.status === "transcribed") warnings.push(plan.note);
-  return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
+  const opening = await openingNote(plan, source, warnings);
+  return { saved: true, status: plan.status, ...opening, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
+}
+
+/**
+ * When the saved words open with a word that refers back ("It involves…"), the sentences before them in the book or
+ * paper, so the agent can see what it refers to without reading the page again, and a warning that says what to do.
+ * Reading the pages is best effort: without them the warning still stands. Nothing is refused: many such quotes read
+ * well on their own.
+ */
+async function openingNote(plan: Plan, source: CorpusClient | null, warnings: string[]): Promise<{ refers_back?: { word: string; before: string | null } }> {
+  const word = refersBack(plan.text);
+  if (!word) return {};
+  let before: string | null = null;
+  const at = plan.anchor?.start_page;
+  const ref = source?.kind === "papers" ? plan.anchor?.attachment : plan.book?.book_id;
+  if (source?.pages && typeof at === "number" && typeof ref === "string") {
+    try {
+      before = sentencesBefore(await source.pages(ref, Math.max(at, 1), at > 0 ? 2 : 1), plan.anchor!);
+    } catch {
+      before = null;
+    }
+  }
+  warnings.push(`The quote opens with “${word}”, which may point back to words before it${before ? ` (before it: “${before}”)` : ""}. If a reader needs to know what it refers to, lengthen the quote to start earlier (add_quote with extends), or propose a bracketed clarification after the word (propose_quote_fix: “${word} [what it refers to] …”). If it reads well on its own, there's nothing to do.`);
+  return { refers_back: { word, before } };
 }
 
 /**
@@ -824,7 +879,8 @@ async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, req
     if (!anchored) warnings.push(`${source.name ?? "corpus-mcp"} didn't store the new anchor; the quote is flagged anchor_missing and the next import posts it again.`);
   }
   if (!plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
-  return { saved: true, extended: e.id, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, e.id) };
+  const opening = await openingNote(plan, source, warnings);
+  return { saved: true, extended: e.id, ...opening, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, e.id) };
 }
 
 function takeOver(db: DB, id: number, args: AddQuoteArgs, plan: Plan, requestId: string, actor: string, origin: string, raw: string, stamp: string): { takenOver: number } {
