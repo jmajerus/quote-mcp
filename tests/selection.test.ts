@@ -224,10 +224,11 @@ describe("the admin's public labels", () => {
     expect(list).toContain('<div class="result public">');
     expect(list).toContain("private · promoted: joins at the next build</span>");
 
-    // After the build they settle; at the catalogue level nothing is tinted.
+    // At the catalogue level the site shows no quote's words, so every record reads as private and nothing is tinted.
     build("catalogue");
-    expect(label(person)).toMatchObject({ label: "private · tagged private" });
-    expect(label(agent)).toMatchObject({ label: "public · promoted", tint: false });
+    for (const id of [person, agent, promoted, note]) expect(label(id)).toMatchObject({ label: "private · the public site shows no quotes' words", private: true, tint: false });
+    expect(label(person)!.title).toMatch(/catalogue level.*Held back too/);
+    expect(label(agent)!.title).not.toMatch(/Held back too/);
     expect(renderAdmin(db, "/admin/quotes", new URLSearchParams(), [], null, site())).not.toContain('class="result public"');
   });
 });

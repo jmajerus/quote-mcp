@@ -84,12 +84,15 @@ export function publicLabel(q: { id: number; kind: string; status: string }, p: 
   const title = rule ? RULE_REASON[rule] : p.reason;
   // No public site: nothing is shown, so only a reason or a promotion is worth a label.
   if (!site) return held ? { label: `private · ${HELD_WORDS[held]}`, private: true, title, tint: false } : p.promoted ? { label: "promoted", private: false, title, tint: false } : null;
+  // The catalogue level lists works, not quotes' words, so every record reads as private, as in the Reader.
+  if (site.level !== "quotes") return { label: "private · the public site shows no quotes' words", private: true,
+    title: `The public site is at the catalogue level (QUOTE_PUBLIC): it lists works, not quotes' words.${held ? ` Held back too: ${title}` : ""}`, tint: false };
   const shown = site.shown.has(q.id);
   const built = ` The public site was built ${site.builtAt.slice(0, 16).replace("T", " ")}.`;
   const label = held
     ? shown ? `public · leaves at the next build: ${HELD_WORDS[held]}` : `private · ${HELD_WORDS[held]}`
     : shown ? (p.promoted ? "public · promoted" : "public") : `private · ${p.promoted ? "promoted: " : ""}joins at the next build`;
-  return { label, private: !shown, title: shown === !held ? title : title + built, tint: shown && site.level === "quotes" };
+  return { label, private: !shown, title: shown === !held ? title : title + built, tint: shown };
 }
 
 /**

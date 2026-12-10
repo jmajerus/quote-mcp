@@ -32,7 +32,8 @@ badge gives the public status in the words papers-mcp's Quotes page and corpus-m
 notes**, or **couldn't be read** (unparsed). The badge says what the built public site shows; when the store has changed
 since, it says what the next build does: **public · leaves at the next build:** with why, or **private · joins at the
 next build** (**private · promoted: joins at the next build** after a promotion). A record the site shows with its words
-(the `quotes` level) is shaded. With no public site (`QUOTE_PUBLIC=none`) only the reasons and **promoted** show. Hover
+(the `quotes` level) is shaded. At the `catalogue` level the site lists works but no quote's words, so every record
+reads **private · the public site shows no quotes' words**, as in the Reader; hover for the store's own reason. With no public site (`QUOTE_PUBLIC=none`) only the reasons and **promoted** show. Hover
 over a badge for the whole reason. Promoting can't override the `private` tag, so a tagged record has no **Promote** button. A concept search
 includes that concept. **Include** starts with **exact** on. Narrower, broader, related, and opposite
 stay off until checked, and **exact** can be turned off so the named concept drops out. Narrower and
