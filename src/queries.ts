@@ -284,7 +284,7 @@ export function searchQuotes(db: DB, args: SearchArgs) {
     params.workExtra = `%Citation Key: ${asked}%`;
   }
   // refers_back isn't kept in quotes.flags: the sentence check finds it (src/selection.ts).
-  if (args.flag === REFERS_BACK) where.push(`q.kind = 'quote' AND ${REFERS_BACK_SQL} IS NOT NULL`);
+  if (args.flag === REFERS_BACK) where.push(REFERS_BACK_SQL);
   else if (args.flag) {
     where.push("EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = @flag)");
     params.flag = args.flag;
@@ -315,14 +315,6 @@ export function searchQuotes(db: DB, args: SearchArgs) {
   return { total, offset, limit, quotes: rows.map((r) => present(db, r, r.snippet as string | null)), ...(works ? { works } : {}) };
 }
 
-/** The flag for a quote whose first word may point back to words before it ("It …"), from the sentence check. */
-export const REFERS_BACK = "refers_back";
-
-/** The record's first word when it refers back and no person has read it as standing alone (REFERS_BACK_SQL), else null. */
-function refersBackOf(db: DB, quoteId: number): string | null {
-  return (db.prepare(`SELECT ${REFERS_BACK_SQL} FROM quotes q WHERE q.id = ?`).pluck().get(quoteId) as string | null | undefined) ?? null;
-}
-
 function tagsOf(db: DB, quoteId: number) {
   return db.prepare(`SELECT t.tag, c.slug AS concept, t.origin FROM quote_tags t LEFT JOIN concepts c ON c.id = t.concept_id WHERE t.quote_id = ? ORDER BY t.tag`)
     .all(quoteId) as { tag: string; concept: string | null; origin: string }[];
@@ -343,8 +335,7 @@ function present(db: DB, q: Record<string, unknown>, snippet: string | null = nu
     tags: tagsOf(db, q.id as number),
     status: q.status as string,
     grade: (q.grade as string) ?? null,
-    // refers_back isn't kept with the others: the sentence check finds it, and a person's "reads on its own" clears it.
-    flags: [...json<string[]>(q.flags as string, []), ...(q.kind === "quote" && refersBackOf(db, q.id as number) ? [REFERS_BACK] : [])],
+    flags: json<string[]>(q.flags as string, []),
     /** Whether a generative agent saved it (true), a person (false), or nothing says (null): its provenance stamp's. */
     generative: readProvenance(q.provenance)?.generative ?? null,
     /** The number as shown: G874 for a quote a generative agent saved, #827 otherwise. */
@@ -499,9 +490,6 @@ export function citeQuote(db: DB, id: number) {
       : "The Calibre book's file has changed and corpus-mcp no longer finds these words in it. The quote was checked when saved; check it against the current edition before quoting.");
   }
   if (q.flags.includes("ocr_suspect")) warnings.push("Some words may be OCR errors; check them against the book (see suspect_words in get_quote).");
-  if (q.flags.includes(REFERS_BACK)) {
-    warnings.push(`The quote opens with “${refersBackOf(db, id)}”, which may point back to words before it. If a reader needs to know what it refers to, say so in your own sentence before the quote, or ask for a bracketed clarification (propose_quote_fix).`);
-  }
   const kindle = q.locator?.startsWith("Kindle");
   const chapter = q.locator?.startsWith("chap. ");
   const locator = !q.locator || kindle ? null
@@ -562,6 +550,8 @@ export function listProposals(db: DB, args: { status?: "pending" | "accepted" | 
 
 export const QUEUES = ["unparsed", "ambiguous_works", "unmatched_works", "unresolved_tags", "no_locator", "ocr_suspect", "unbalanced_quotes", "commentary_mixed", "chapter_author", "kindle_locator", "title_tag_only", "compound_tag", "anchor_lost", "anchor_missing", "refers_back", "proposals"] as const;
 export type Queue = (typeof QUEUES)[number];
+/** The worklist of quotes whose first word may point back to words before them (src/selection.ts): the admin's alone. */
+export const REFERS_BACK = "refers_back";
 
 export function worklist(db: DB, queue: Queue, args: { work?: string; limit?: number; offset?: number } = {}) {
   const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
@@ -602,7 +592,7 @@ export function overview(db: DB) {
     else if (q === "ambiguous_works" || q === "unmatched_works") queues[q] = one(`SELECT COUNT(*) FROM works w WHERE match = '${q === "ambiguous_works" ? "ambiguous" : "unmatched"}' AND EXISTS (SELECT 1 FROM quotes WHERE work_id = w.id)`);
     else if (q === "unresolved_tags") queues[q] = one("SELECT COUNT(DISTINCT lower(tag)) FROM quote_tags WHERE concept_id IS NULL");
     else if (q === "proposals") queues[q] = one("SELECT COUNT(*) FROM proposals WHERE status = 'pending'");
-    else if (q === REFERS_BACK) queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE q.kind = 'quote' AND q.status != 'unparsed' AND ${REFERS_BACK_SQL} IS NOT NULL`);
+    else if (q === REFERS_BACK) queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE ${REFERS_BACK_SQL}`);
     else queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = '${q}')`);
   }
   return {

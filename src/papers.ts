@@ -1,6 +1,6 @@
 import type { DB } from "./db.js";
 import { getMeta, now, setMeta } from "./db.js";
-import { type CorpusClient, CorpusError, type SourcePage, type Verified } from "./capture.js";
+import { type CorpusClient, CorpusError, PAGES_TIMEOUT_MS, type SourcePage, type Verified } from "./capture.js";
 
 /**
  * papers-mcp: the text of Zotero items' PDFs (papers-mcp's PLAN.md, stage 5). It answers the same API as corpus-mcp
@@ -53,18 +53,18 @@ export interface PapersClient extends CorpusClient {
  * be reached, as corpus-mcp's is.
  */
 export function papersClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000, fetchImpl = fetch }: { baseUrl: string; timeoutMs?: number; retryDelayMs?: number; fetchImpl?: typeof fetch }): PapersClient {
-  const call = async (method: string, path: string, payload?: unknown, headers: Record<string, string> = {}) => {
+  const call = async (method: string, path: string, payload?: unknown, headers: Record<string, string> = {}, ms = timeoutMs) => {
     try {
       return await fetchImpl(`${baseUrl}${path}`, {
         method, headers: payload === undefined ? headers : { ...headers, "content-type": "application/json" },
-        body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs),
+        body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(ms),
       });
     } catch (error) {
       throw new CorpusError(0, `papers-mcp unreachable at ${baseUrl}: ${(error as Error).message}`);
     }
   };
-  const request = async (method: string, path: string, payload?: unknown) => {
-    const res = await call(method, path, payload);
+  const request = async (method: string, path: string, payload?: unknown, ms = timeoutMs) => {
+    const res = await call(method, path, payload, {}, ms);
     if (res.status === 204) return null as never;
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (!res.ok) {
@@ -91,7 +91,7 @@ export function papersClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_000
     anchor: (quoteId, anchor) => request("POST", "/api/anchors", { quote_id: quoteId, anchor }),
     anchorChanges: (since) => request("GET", `/api/anchors/changes?since=${since}`),
     // The Reader's pages, which papers-mcp serves on its admin path (LAN only, as this client is).
-    pages: async (attachment, start, count) => ((await request("GET", `/admin/papers/${encodeURIComponent(attachment)}/pages?start=${start}&count=${count}`)) as { pages: SourcePage[] }).pages,
+    pages: async (attachment, start, count) => ((await request("GET", `/admin/papers/${encodeURIComponent(attachment)}/pages?start=${start}&count=${count}`, undefined, PAGES_TIMEOUT_MS)) as { pages: SourcePage[] }).pages,
     // papers-mcp keeps no quotes of its own: there's nothing to take over.
     quotes: async () => [],
     dropAnchor: async (quoteId) => {

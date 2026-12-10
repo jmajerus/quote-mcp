@@ -98,7 +98,7 @@ describe("proposals", () => {
     const id = byText("Everyone deserves dignity");
     const text = proposeFix(db, { id, text: "Everyone deserves dignity, always.", rationale: "x" }, "agent").proposal;
     db.prepare("UPDATE quotes SET status = 'verified' WHERE id = ?").run(id);
-    fails(() => reviewProposal(db, text.id, "accept", "authoring"), /checked against its Calibre book, so its text is the book.s, and proposal \d+ changes more than your own marks/);
+    fails(() => reviewProposal(db, text.id, "accept", "authoring"), /checked against its Calibre book after proposal/);
     db.prepare("UPDATE quotes SET status = 'transcribed' WHERE id = ?").run(id);
     reviewProposal(db, text.id, "reject", "authoring");
 

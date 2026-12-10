@@ -16,7 +16,7 @@ import { includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 import { describeProvenance } from "./provenance.js";
 import type { SiteView } from "./published-sqlite.js";
-import { type Held, type PublicChoice, promote, publicChoice, readsAlone } from "./selection.js";
+import { type Held, type PublicChoice, openingWord, promote, publicChoice, readsAlone } from "./selection.js";
 import { type Synset, senseKey } from "./wordnet.js";
 
 /**
@@ -255,7 +255,7 @@ ${note ? (q.note ? `<div class="words">${esc(q.note)}</div>` : '<p class="note">
     ["Suspect words", suspectWords(id, q.suspect_words as { token: string; reason: string; suggestion?: string }[])],
     ["Came from", (q.origins as { kind: string; ref: string }[]).map((o) => `${esc(o.kind)} ${esc(o.ref)}`).join("<br>")],
     ["Provenance", esc(describeProvenance(q.provenance))],
-    ["Opening", q.flags.includes("refers_back") ? openingRow(id, q.public.sentence?.refers_back ?? "") : ""],
+    ["Opening", openingRow(id, openingWord(db, id))],
     ["Public site", publicRow({ id, kind: q.kind, status: q.status }, q.public, site)],
   ])}</table></div>
 ${(q.proposals as Proposal[]).length ? `<h2>Proposed changes</h2>${(q.proposals as Proposal[]).map(proposalBlock).join("")}` : ""}
@@ -283,7 +283,8 @@ function publicRow(q: { id: number; kind: string; status: string }, p: PublicCho
  * A quote whose first word may point back to words before it, and the button a person uses to say it reads well on
  * its own. Otherwise the fix is a bracketed clarification after the word (Edit), or a longer quote.
  */
-function openingRow(id: number, word: string): string {
+function openingRow(id: number, word: string | null): string {
+  if (!word) return "";
   return `Opens with “${esc(word)}”, which may refer to words before the quote. If it does, add what it refers to in brackets after it (<a href="/admin/quotes/${id}/edit">Edit</a>), or quote from earlier.
 <form class="accept" method="post" action="/admin/quotes/${id}/reads-alone"><button>Reads on its own</button></form>`;
 }
