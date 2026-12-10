@@ -47,6 +47,8 @@ export interface ImportStats {
   absorbed: { from: number; into: number; title: string }[];
   /** Works whose Zotero item was merged into another, moved to the item kept (rematch.ts, followMerges). */
   merged: MergeMove[];
+  /** Works whose details followed a change to their Zotero item. */
+  corrected: WorkCorrection[];
   unresolvedTags: [string, number][];
   ocrSuspects: number;
 }
@@ -69,6 +71,35 @@ export function creators(data: ApiItem["data"]): string[] {
   const all = data.creators ?? [];
   const authors = all.filter((c) => c.creatorType === "author");
   return (authors.length ? authors : all).map((c) => c.name ?? [c.lastName, c.firstName].filter(Boolean).join(", "));
+}
+
+/** A work's details as its Zotero item gives them. */
+function detailsOf(data: ApiItem["data"]) {
+  return {
+    title: data.title ?? "(untitled)", authors: JSON.stringify(creators(data)), year: yearOf(data.date), item_type: data.itemType,
+    isbn: data.ISBN || null, url: data.url || null,
+  };
+}
+
+type WorkDetails = ReturnType<typeof detailsOf>;
+
+/** A work whose details were brought up to date, and which of them changed. */
+export interface WorkCorrection { work: number; title: string; changed: (keyof WorkDetails)[] }
+
+/** Brings a work's details up to date with where they came from (a Zotero item, a Calibre book). Null when they were already. */
+export function correctWork(db: DB, work: number, details: Partial<WorkDetails>, stamp: string): WorkCorrection | null {
+  const was = db.prepare("SELECT title, authors, year, item_type, isbn, url FROM works WHERE id = ?").get(work) as WorkDetails;
+  const changed = (Object.keys(details) as (keyof WorkDetails)[]).filter((k) => details[k] !== was[k]);
+  if (!changed.length) return null;
+  db.prepare(`UPDATE works SET ${changed.map((k) => `${k} = @${k}`).join(", ")}, updated_at = @stamp WHERE id = @work`).run({ ...details, stamp, work });
+  return { work, title: details.title ?? was.title, changed };
+}
+
+/** Brings every work matched to a Zotero item up to date with it, as the mirror has it: an author or title corrected there since. */
+function followZoteroDetails(db: DB, stamp: string): WorkCorrection[] {
+  const rows = db.prepare(`SELECT w.id, z.data FROM works w JOIN zotero_items z ON z.library = w.zotero_library AND z.key = w.zotero_key
+    WHERE w.match = 'zotero' AND z.deleted = 0 ORDER BY w.id`).all() as { id: number; data: string }[];
+  return rows.flatMap((r) => correctWork(db, r.id, detailsOf(JSON.parse(r.data)), stamp) ?? []);
 }
 
 /** What matching a work needs, over the primary library's items as the mirror has them now. */
@@ -105,10 +136,7 @@ export function workMatcher(db: DB, primary: string, stamp: string) {
       item_type = excluded.item_type, isbn = excluded.isbn, url = excluded.url, updated_at = excluded.updated_at
     RETURNING id`);
   const zoteroWork = (library: string, key: string, data: ApiItem["data"]): number => {
-    const { id } = upsertZoteroWork.get({
-      title: data.title ?? "(untitled)", authors: JSON.stringify(creators(data)), year: yearOf(data.date), item_type: data.itemType,
-      isbn: data.ISBN || null, url: data.url || null, library, key, stamp,
-    }) as { id: number };
+    const { id } = upsertZoteroWork.get({ ...detailsOf(data), library, key, stamp }) as { id: number };
     setOrigin.run("zotero", `${library}:${key}`, id);
     return id;
   };
@@ -127,7 +155,7 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
   const stamp = now();
   const stats: ImportStats = {
     quotes: { added: 0, updated: 0, merged: 0, unchanged: 0, keptEdited: 0 },
-    skipped: {}, works: {}, absorbed: [], merged: [], unresolvedTags: [], ocrSuspects: 0,
+    skipped: {}, works: {}, absorbed: [], merged: [], corrected: [], unresolvedTags: [], ocrSuspects: 0,
   };
   const skip = (why: string) => (stats.skipped[why] = (stats.skipped[why] ?? 0) + 1);
 
@@ -143,6 +171,7 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
     const conceptOf = (tag: string) => concepts.get(tag.toLowerCase()) ?? null;
 
     // --- Works ------------------------------------------------------------------------------------
+    stats.corrected = followZoteroDetails(db, stamp);
     const { candidates, zoteroWork, setOrigin } = workMatcher(db, opts.primary, stamp);
 
     /** The work for a Zotero note's parent: the primary library's copy of it when there is exactly one. */

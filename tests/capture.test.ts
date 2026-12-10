@@ -719,6 +719,35 @@ describe("EPUB chapters and works not in Zotero", () => {
     expect(c.warnings.join(" ")).toMatch(/isn't filed in Zotero yet\. The citekey is the one corpus-mcp has/);
   });
 
+  it("follows a correction to an unfiled book's details in Calibre, and keeps what the book no longer says", async () => {
+    epub();
+    const id = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options())).id;
+    const work = db.prepare("SELECT work_id FROM quotes WHERE id = ?").pluck().get(id) as number;
+    const details = () => db.prepare("SELECT title, authors, year FROM works WHERE id = ?").get(work);
+    const was = details();
+    const feed = (book: Partial<Book> | null) => { corpus.booksFeed = async () => book && { etag: '"c1"', books: [{ ...unfiledBook, ...book }] }; };
+    feed({ authors: ["Rowe, Richard"] });
+    expect((await refreshCalibreBooks(db, corpus)).corrected).toEqual([{ work, title: "An Unfiled Ebook", changed: ["authors"] }]);
+    expect(details()).toEqual({ ...was as object, authors: '["Rowe, Richard"]' });
+    expect(citeQuote(db, id).csl).toMatchObject({ author: [{ family: "Rowe", given: "Richard" }] });
+    expect(getQuote(db, id).work).toMatchObject({ authors: ["Rowe, Richard"] });
+
+    // The book kept from an earlier import is enough: an unchanged feed isn't sent again.
+    db.prepare("UPDATE works SET authors = '[\"Roe, Richard\"]' WHERE id = ?").run(work);
+    feed(null);
+    expect((await refreshCalibreBooks(db, corpus)).corrected).toHaveLength(1);
+    expect((await refreshCalibreBooks(db, corpus)).corrected).toEqual([]);
+
+    feed({ title: "", authors: [], year: 2021 });
+    expect((await refreshCalibreBooks(db, corpus)).corrected).toEqual([{ work, title: "An Unfiled Ebook", changed: ["year"] }]);
+    expect(details()).toEqual({ title: "An Unfiled Ebook", authors: '["Rowe, Richard"]', year: "2021" });
+
+    // The old site's record of a work isn't Calibre's to change.
+    db.prepare("INSERT INTO work_origins (kind, ref, work_id) VALUES ('drupal', '77', ?)").run(work);
+    feed({ authors: ["Someone Else"] });
+    expect((await refreshCalibreBooks(db, corpus)).corrected).toEqual([]);
+  });
+
   it("finds a refreshed book whatever case corpus-mcp spells its UUID in", async () => {
     epub();
     const id = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options())).id;

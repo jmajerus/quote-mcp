@@ -135,6 +135,10 @@ async function importCommand() {
     `Tags not in a concept scheme: ${s.unresolvedTags.length}${s.unresolvedTags.length ? ` (${s.unresolvedTags.slice(0, 25).map(([t, n]) => `${t} ${n}`).join(", ")}${s.unresolvedTags.length > 25 ? ", …" : ""})` : ""}.`,
   ].join("\n"));
   for (const a of s.absorbed) console.log(`Work ${a.from} (${a.title}) now resolves to work ${a.into}, where its quotes went.`);
+  const corrections = (from: string, list: typeof s.corrected) => {
+    for (const c of list) console.log(`Work ${c.work} (${c.title}): ${c.changed.join(", ")} brought up to date from ${from}.`);
+  };
+  corrections("Zotero", s.corrected);
   for (const m of s.merged) {
     console.log(`Work ${m.work} (${m.title}): Zotero merged ${m.from.slice(7)} into ${m.to.slice(7)}, so ${m.quotes ? `its ${m.quotes} quote${m.quotes === 1 ? "" : "s"} moved to work ${m.into}` : `it now names work ${m.into}, where its quotes went`}, and quote:${m.work} still resolves.`);
   }  const corpus = corpusConfig();
@@ -152,6 +156,7 @@ async function importCommand() {
       const b = await refreshCalibreBooks(db, corpusClient(corpus));
       if (b.updated) console.log(`Calibre books from corpus-mcp's feed: ${b.updated} of ${b.books} changed (citekeys and Zotero matches cite_quote uses).`);
       for (const f of b.folded) console.log(`Work ${f.work} (${f.title}) is filed in Zotero now: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into} (${f.to}), and quote:${f.work} still resolves.`);
+      corrections("Calibre", b.corrected);
     } catch (error) {
       say(`Calibre books not refreshed: ${(error as Error).message}\n`);
     }

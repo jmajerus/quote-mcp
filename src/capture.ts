@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { ToolError } from "./common.js";
 import { type DB, NEXT_QUOTE_ID, getMeta, now, setMeta } from "./db.js";
-import { creators } from "./import.js";
+import { type WorkCorrection, correctWork, creators } from "./import.js";
 import { citedKey, citekeyOf } from "./csl.js";
 import { calibreSource, chapterLocator, currentAnchor, getQuote } from "./queries.js";
 import { type ClientSeen, corpusGenerative, readProvenance, stamp as provenanceStamp } from "./provenance.js";
@@ -1162,16 +1162,18 @@ export function keepCalibreBook(db: DB, book: Book, stamp = now(), uuid = book.c
 
 /**
  * Brings corpus-mcp's record of each Calibre book a work here came from up to date, from its books feed: a
- * citekey pinned since, or a Zotero item matched, is what cite_quote cites the work by until the work is filed.
+ * citekey pinned since, or a Zotero item matched, is what cite_quote cites the work by until the work is filed. The
+ * work's title, authors, and year follow the book's too (followCalibreDetails).
  * Run after each import; the feed's ETag is kept, so an unchanged feed is one short request.
  */
-export async function refreshCalibreBooks(db: DB, corpus: CorpusClient): Promise<{ books: number; updated: number; unchanged: boolean; folded: CalibreFold[] }> {
+export async function refreshCalibreBooks(db: DB, corpus: CorpusClient): Promise<{ books: number; updated: number; unchanged: boolean; folded: CalibreFold[]; corrected: WorkCorrection[] }> {
   const uuids = db.prepare("SELECT DISTINCT ref FROM work_origins WHERE kind = 'calibre'").pluck().all() as string[];
-  // Folded whether or not the feed changed: the Zotero item may reach the mirror a sync after corpus-mcp matched it.
-  if (!uuids.length || !corpus.booksFeed) return { books: uuids.length, updated: 0, unchanged: true, folded: followCalibreMatches(db) };
+  // Followed whether or not the feed changed: the Zotero item may reach the mirror a sync after corpus-mcp matched it.
+  const follow = () => ({ folded: followCalibreMatches(db), corrected: followCalibreDetails(db) });
+  if (!uuids.length || !corpus.booksFeed) return { books: uuids.length, updated: 0, unchanged: true, ...follow() };
   const etag = getMeta(db, "corpus_books_etag");
   const feed = await corpus.booksFeed(etag);
-  if (!feed) return { books: uuids.length, updated: 0, unchanged: true, folded: followCalibreMatches(db) };
+  if (!feed) return { books: uuids.length, updated: 0, unchanged: true, ...follow() };
   const wanted = new Map(uuids.map((u) => [u.toLowerCase(), u]));
   let updated = 0;
   const stamp = now();
@@ -1186,7 +1188,26 @@ export async function refreshCalibreBooks(db: DB, corpus: CorpusClient): Promise
     }
     if (feed.etag) setMeta(db, "corpus_books_etag", feed.etag);
   })();
-  return { books: uuids.length, updated, unchanged: false, folded: followCalibreMatches(db) };
+  return { books: uuids.length, updated, unchanged: false, ...follow() };
+}
+
+/**
+ * Brings each work made for a Calibre book not in Zotero up to date with corpus-mcp's record of the book: an author
+ * or title corrected in Calibre since. A work from the old site keeps its record there, and nothing is blanked by a
+ * book with no title or authors.
+ */
+function followCalibreDetails(db: DB): WorkCorrection[] {
+  const rows = db.prepare(`SELECT w.id, c.data FROM works w JOIN work_origins o ON o.work_id = w.id AND o.kind = 'calibre' JOIN calibre_books c ON c.calibre_uuid = o.ref
+    WHERE w.match != 'zotero' AND NOT EXISTS (SELECT 1 FROM work_origins d WHERE d.work_id = w.id AND d.kind = 'drupal')
+    ORDER BY w.id, o.rowid`).all() as { id: number; data: string }[];
+  const stamp = now();
+  // A work with two Calibre books (duplicates folded together) goes by the first.
+  const first = new Map<number, Book>();
+  for (const r of rows) if (!first.has(r.id)) first.set(r.id, JSON.parse(r.data) as Book);
+  return db.transaction(() => [...first].flatMap(([id, book]) => correctWork(db, id, {
+    ...(book.title ? { title: book.title } : {}), ...(book.authors?.length ? { authors: JSON.stringify(book.authors) } : {}),
+    ...(book.year === undefined ? {} : { year: book.year === null ? null : String(book.year) }),
+  }, stamp) ?? []))();
 }
 
 // --- Chapter locators ----------------------------------------------------------------------------

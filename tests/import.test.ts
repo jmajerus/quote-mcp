@@ -97,6 +97,28 @@ describe("import", () => {
     expect(JSON.stringify(exportAll(db).quotes)).toBe(before);
   });
 
+  it("follows a correction to a work's Zotero item, whether or not it has quote notes", () => {
+    addItem(db, PRIMARY, "BUILD001", { ...book("Building community", "1996", "Maning"), ISBN: "1" });
+    importWithSite(db, opts());
+    const work = () => db.prepare("SELECT id, title, authors, year, isbn, updated_at FROM works WHERE zotero_key = 'BUILD001'").get() as { id: number; updated_at: string };
+    const was = work();
+    expect(was).toMatchObject({ authors: '["Maning, A."]' });
+    expect(importWithSite(db, opts()).corrected).toEqual([]);
+    expect(work()).toEqual(was);
+
+    addItem(db, PRIMARY, "BUILD001", { ...book("Building community", "1997", "Manning"), ISBN: "1" }, 2);
+    addItem(db, PRIMARY, "ATTILA01", book("Victory secrets of Attila", "1993", "Roberts"), 2);
+    const corrected = importWithSite(db, opts()).corrected;
+    expect(corrected).toContainEqual({ work: was.id, title: "Building community", changed: ["authors", "year"] });
+    expect(corrected).toContainEqual(expect.objectContaining({ title: "Victory secrets of Attila", changed: ["title"] }));
+    expect(work()).toMatchObject({ id: was.id, authors: '["Manning, A."]', year: "1997", isbn: "1" });
+
+    // An item in the bin says nothing.
+    addItem(db, PRIMARY, "BUILD001", book("Binned", "1997", "Manning"), 3);
+    db.prepare("UPDATE zotero_items SET deleted = 1 WHERE key = 'BUILD001'").run();
+    expect(importWithSite(db, opts()).corrected).toEqual([]);
+  });
+
   it("re-imports a changed note, but leaves a quote a person edited alone", () => {
     importWithSite(db, opts());
     addItem(db, PRIMARY, "NOTE0003", note("ATTILA01", `<p>"Leaders must earn trust." (p. 12)</p>`));

@@ -90,6 +90,10 @@ is `unmatched`, cited from its own details.
 
 A match stands while its Zotero item does: editing the item's title, or filing another edition, doesn't move its quotes.
 
+Each import brings a matched work's title, authors, and year up to date with its Zotero item, and an unfiled Calibre
+book's with corpus-mcp's record of it, so a correction there reaches its quotes. It prints a line for each work it
+changes. A work from the old site that isn't in Zotero keeps the old site's record.
+
 When duplicates are merged in Zotero, the item kept records the ones it replaced (`dc:replaces`). Each import, and `rematch`,
 moves a work whose item was merged away to the item kept, whichever of the duplicates that was, following later merges to an
 item that's still there. A work a re-imported note has already emptied is folded in too, so its old id names the work kept. Each quote keeps its id and gains a `work_matched` history entry ("Zotero merged X into Y"), and the
