@@ -222,6 +222,34 @@ describe("add_quote", () => {
     expect(found("zotero:users/1/ABCD1234")).toEqual([a.id]);
   });
 
+  it("names a quote's work to agents by its key, never a bare number beside the quote's id (#47)", async () => {
+    const a = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options()));
+    const server = createServer(db, [], { writer: () => db, corpus, primary: PRIMARY });
+    const [x, y] = InMemoryTransport.createLinkedPair();
+    await server.connect(y);
+    const client = new Client({ name: "some-agent", version: "0.9" });
+    await client.connect(x);
+    try {
+      const call = async (name: string, args: Record<string, unknown>) =>
+        JSON.parse(((await client.callTool({ name, arguments: args })).content as { text: string }[])[0].text);
+      const key = `quote:${a.work!.id}`;
+      const found = await call("search_quotes", { work: "main:7" });
+      expect(found.works).toEqual([key]);
+      expect(found.quotes[0]).toMatchObject({ id: a.id, work: { key, title: "An Unfiled Ebook" } });
+      expect(found.quotes[0].work).not.toHaveProperty("id");
+      expect((await call("get_quote", { id: a.id })).work).toEqual(expect.objectContaining({ key }));
+      expect((await call("get_quote", { id: a.id })).work).not.toHaveProperty("id");
+      // The key finds the work's quotes again.
+      expect((await call("search_quotes", { work: key })).quotes.map((q: { id: number }) => q.id)).toEqual([a.id]);
+      // A retry of add_quote answers with the same shape.
+      const again = await call("add_quote", { work: "main:7", text: "Work is a story" });
+      expect(again.quote.work).toMatchObject({ key });
+      expect(again.quote.work).not.toHaveProperty("id");
+    } finally {
+      await client.close();
+    }
+  });
+
   it("returns the quote already saved for a retry, by request_id or by the same words", async () => {
     const first = saved(await addQuote(db, { work: "main:42", text: "an individual becomes the target", request_id: "r1" }, options()));
     expect(await addQuote(db, { work: "main:42", text: "something else entirely", request_id: "r1" }, options())).toMatchObject({ saved: false, quote: { id: first.id } });

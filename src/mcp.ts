@@ -19,7 +19,28 @@ A quote's status is "transcribed" (typed or OCR'd from the book, not checked aga
 To save a quote, use add_quote with a work key from holdings-mcp's find_work (or a citekey): when the work has a Calibre book, or is a Zotero item whose PDF papers-mcp has indexed, the words are checked against its text and saved as the book or paper has them (status "verified"); with no match nothing is saved and the closest passages come back. A paper book's quote is saved "transcribed". For a chapter of an edited volume, give its chapter_author when saving. A book filed in Zotero moments ago works too: a key the mirror lacks brings it up to date first. A quote's text, page, or chapter author change only by propose_quote_fix, which a person accepts; the one exception is add_quote's extends, which lengthens a verified quote an agent saved to the complete passage, checked against the book. In another portal, update_quote sets a saved quote's tags and comment, and delete_quote removes a quote an agent saved. corpus-mcp's quote tools are retired: its quotes are here now.`;
 
 function json(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text", text: JSON.stringify(forAgents(value), null, 2) }] };
+}
+
+const isWorkSummary = (v: unknown): v is { id: number } & Record<string, unknown> =>
+  typeof v === "object" && v !== null && typeof (v as { id?: unknown }).id === "number" && "title" in v && "match" in v;
+
+/**
+ * A result as agents get it: a quote's work is named by its key (work.key "quote:838"), never a bare number beside
+ * the quote's own id, which agents took for the quote's (#47); search_quotes' works list gives the same keys. The
+ * key is one every tool here and holdings-mcp take as a work. The admin pages keep the numbers.
+ */
+export function forAgents(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(forAgents);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => {
+    if (k === "work" && isWorkSummary(v)) {
+      const { id, ...rest } = v;
+      return [k, { key: `quote:${id}`, ...forAgents(rest) as object }];
+    }
+    if (k === "works" && Array.isArray(v) && v.every((id) => typeof id === "number")) return [k, v.map((id) => `quote:${id}`)];
+    return [k, forAgents(v)];
+  }));
 }
 
 /** Runs a tool body, turning ToolError into an isError result the agent can act on. */
@@ -73,7 +94,7 @@ export function createServer(db: DB, sets: ConceptSet[] = [], capture?: Capture,
 
   server.registerTool("search_quotes", {
     title: "Search quotes",
-    description: "Search the quote store. Combine any of: words (full text over the quote's text and comment, not its tags; words are ANDed, \"quoted phrases\" kept together, a trailing * matches a prefix), a concept, a tag, an author, a work. Results are ranked when there are words, with matches in «» in the snippet. Each result comes with its kind (quote or note), work, locator, tags, and flags; a note's words are in note.",
+    description: "Search the quote store. Combine any of: words (full text over the quote's text and comment, not its tags; words are ANDed, \"quoted phrases\" kept together, a trailing * matches a prefix), a concept, a tag, an author, a work. Results are ranked when there are words, with matches in «» in the snippet. Each result comes with its kind (quote or note), work, locator, tags, and flags; a note's words are in note. A result's id is the quote's; its work is named by work.key (quote:<id>), which any tool taking a work accepts, and works lists the keys of the works found.",
     inputSchema: {
       query: z.string().optional().describe("Words or \"quoted phrases\" to find"),
       concept: z.string().optional().describe('A concept by name or slug ("job loss", "psychic-prison"); see list_concepts'),
