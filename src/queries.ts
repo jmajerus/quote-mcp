@@ -55,12 +55,43 @@ function zoteroData(db: DB, library: string | null, key: string | null) {
   return { data, citekey: citekeyOf(data) };
 }
 
-/** A work key as holdings-mcp gives it: quote:<work id>, or zotero:<library>/<item key>. */
-function workKey(work: string): { id?: number; library?: string; key?: string } | null {
-  const quote = /^quote:(\d+)$/.exec(work.trim());
-  if (quote) return { id: Number(quote[1]) };
-  const zotero = /^zotero:((?:users|groups)\/\d+)\/([A-Z0-9]{8})$/i.exec(work.trim());
-  return zotero ? { library: zotero[1], key: zotero[2].toUpperCase() } : null;
+/**
+ * The works a key names, for search_quotes' work: any key holdings-mcp's find_work gives for a work, or null for
+ * anything else (part of a title, an item key, a citekey), which is matched as before.
+ * - quote:<work id>: that work, or the one it was filed into since.
+ * - zotero:<library>/<key>: the work matched to the item, or filed from it, and a work quoted from a Calibre book
+ *   corpus-mcp has matched to the item but not yet folded into it here.
+ * - calibre:<uuid> (or the bare UUID), or a Calibre book id such as main:42: the work quoted from that book, and the
+ *   work of the Zotero item corpus-mcp matched the book to.
+ */
+export function worksForKey(db: DB, work: string): number[] | null {
+  const k = work.trim();
+  const ids = (sql: string, ...params: unknown[]) => db.prepare(sql).pluck().all(...params) as number[];
+  // A Calibre book's works, by the UUIDs of the books kept in calibre_books.
+  const byBooks = (uuids: string[]) => uuids.flatMap((uuid) => ids(`
+    SELECT work_id FROM work_origins WHERE kind = 'calibre' AND ref = ? COLLATE NOCASE
+    UNION SELECT w.id FROM works w JOIN calibre_books c ON w.zotero_library = json_extract(c.data, '$.zotero.library')
+      AND w.zotero_key = json_extract(c.data, '$.zotero.key') WHERE c.calibre_uuid = ?`, uuid, uuid));
+  const quote = /^quote:(\d+)$/i.exec(k);
+  if (quote) return ids("SELECT id FROM works WHERE id = ? UNION SELECT work_id FROM work_origins WHERE kind = 'work' AND ref = ?", Number(quote[1]), quote[1]);
+  const zotero = /^zotero:((?:users|groups)\/\d+)\/([A-Z0-9]{8})$/i.exec(k);
+  if (zotero) {
+    const [library, key] = [zotero[1], zotero[2].toUpperCase()];
+    return ids(`SELECT id FROM works WHERE zotero_library = ? AND zotero_key = ?
+      UNION SELECT work_id FROM work_origins WHERE kind = 'zotero' AND ref = ?
+      UNION SELECT o.work_id FROM work_origins o JOIN calibre_books c ON c.calibre_uuid = o.ref
+        WHERE o.kind = 'calibre' AND json_extract(c.data, '$.zotero.library') = ? AND json_extract(c.data, '$.zotero.key') = ? COLLATE NOCASE`,
+      library, key, `${library}:${key}`, library, key);
+  }
+  const uuid = /^(?:calibre:)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(k);
+  if (uuid) return [...new Set(byBooks([uuid[1]]))];
+  // A Calibre book id, as corpus-mcp gives it: <library>:<number>.
+  // One no book here has is left to the other matches: a citekey can look like one ("smith:2020").
+  if (/^[a-z][\w-]*:\d+$/i.test(k)) {
+    const books = db.prepare("SELECT calibre_uuid FROM calibre_books WHERE book_id = ?").pluck().all(k) as string[];
+    if (books.length) return [...new Set(byBooks(books))];
+  }
+  return null;
 }
 
 export function locatorText(kind: string, value: string | null): string | null {
@@ -267,14 +298,11 @@ export function searchQuotes(db: DB, args: SearchArgs) {
     where.push("(EXISTS (SELECT 1 FROM works w WHERE w.id = q.work_id AND lower(w.authors) LIKE @author) OR lower(COALESCE(q.attribution, '')) LIKE @author OR lower(COALESCE(q.chapter_author, '')) LIKE @author)");
     params.author = `%${args.author.toLowerCase()}%`;
   }
-  const key = args.work ? workKey(args.work) : null;
-  if (key) {
-    // A key from holdings-mcp's find_work: quote:<work id> (a work's id now, or one filed into it since) or zotero:<library>/<key>.
-    where.push(key.id !== undefined
-      ? "(q.work_id = @workId OR q.work_id IN (SELECT work_id FROM work_origins WHERE kind = 'work' AND ref = @workRef))"
-      : `(EXISTS (SELECT 1 FROM works w WHERE w.id = q.work_id AND w.zotero_library = @workLibrary AND w.zotero_key = @workKey)
-        OR q.work_id IN (SELECT work_id FROM work_origins WHERE kind = 'zotero' AND ref = @workLibrary || ':' || @workKey))`);
-    Object.assign(params, key.id !== undefined ? { workId: key.id, workRef: String(key.id) } : { workLibrary: key.library, workKey: key.key });
+  const keyed = args.work ? worksForKey(db, args.work) : null;
+  if (keyed) {
+    // A key from holdings-mcp's find_work names its works exactly (worksForKey).
+    where.push("q.work_id IN (SELECT value FROM json_each(@workIds))");
+    params.workIds = JSON.stringify(keyed);
   } else if (args.work) {
     where.push(`EXISTS (SELECT 1 FROM works w WHERE w.id = q.work_id AND (lower(w.title) LIKE @work OR w.zotero_key = @workExact OR CAST(w.id AS TEXT) = @workExact
       OR EXISTS (SELECT 1 FROM zotero_items z WHERE z.library = w.zotero_library AND z.key = w.zotero_key AND (json_extract(z.data, '$.citationKey') = @workExact OR json_extract(z.data, '$.extra') LIKE @workExtra))))`);

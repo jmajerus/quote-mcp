@@ -203,6 +203,25 @@ describe("add_quote", () => {
     expect(holdingsCounts(db, PRIMARY).works.find((w) => w.work_id === a.work?.id)).toMatchObject({ match: "unmatched", calibre_uuid: unfiledBook.calibre_uuid, quotes: 2, verified: 2 });
   });
 
+  it("finds a Calibre book's quotes by any key holdings gives for its work (#46)", async () => {
+    const a = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options()));
+    const found = (work: string) => searchQuotes(db, { work }).quotes.map((q) => q.id);
+    for (const key of [`calibre:${unfiledBook.calibre_uuid}`, `CALIBRE:${unfiledBook.calibre_uuid.toUpperCase()}`, unfiledBook.calibre_uuid, "main:7", `quote:${a.work!.id}`]) {
+      expect(found(key), key).toEqual([a.id]);
+    }
+    // worklist's work takes the same keys.
+    db.prepare("UPDATE quotes SET flags = json('[\"no_locator\"]') WHERE id = ?").run(a.id);
+    const queue = worklist(db, "no_locator", { work: `calibre:${unfiledBook.calibre_uuid}` });
+    expect("quotes" in queue && queue.quotes.map((q) => q.id)).toEqual([a.id]);
+    // Another book's key finds none of them; an unknown book id is matched as a citekey or title would be.
+    expect(found("main:42")).toEqual([]);
+    expect(found("main:999")).toEqual([]);
+    expect(found("calibre:00000000-0000-0000-0000-000000000000")).toEqual([]);
+    // corpus-mcp has matched the book to a Zotero item the store hasn't folded the work into yet: the item's key finds it.
+    db.prepare("UPDATE calibre_books SET data = json_set(data, '$.zotero', json('{\"library\":\"users/1\",\"key\":\"ABCD1234\"}')) WHERE calibre_uuid = ?").run(unfiledBook.calibre_uuid);
+    expect(found("zotero:users/1/ABCD1234")).toEqual([a.id]);
+  });
+
   it("returns the quote already saved for a retry, by request_id or by the same words", async () => {
     const first = saved(await addQuote(db, { work: "main:42", text: "an individual becomes the target", request_id: "r1" }, options()));
     expect(await addQuote(db, { work: "main:42", text: "something else entirely", request_id: "r1" }, options())).toMatchObject({ saved: false, quote: { id: first.id } });
