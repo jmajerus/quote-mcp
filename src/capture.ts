@@ -1021,8 +1021,9 @@ async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, req
     // The comment the agent gave before, without the section line the old place put in front of it.
     const own = args.comment !== undefined ? args.comment : (q.comment ?? "").replace(/^Section: [^\n]*(\n\n)?/, "");
     const comment = commentOf(plan, own);
-    db.prepare(`UPDATE quotes SET text = ?, text_key = ?, locator_kind = ?, locator = ?, comment = ?, flags = ?, sentence = NULL, updated_at = ?, updated_by = ? WHERE id = ?`)
-      .run(plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, comment, JSON.stringify(flags), stamp, actor, e.id);
+    db.prepare(`UPDATE quotes SET text = ?, text_key = ?, locator_kind = ?, locator = ?, comment = ?, flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END,
+      sentence = NULL, updated_at = ?, updated_by = ? WHERE id = ?`)
+      .run(plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, comment, JSON.stringify(flags), gradeOfFlags(flags), stamp, actor, e.id);
     db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, version, raw, imported_at) VALUES (?, ?, ?, NULL, ?, ?)").run(origin, requestId, e.id, originRaw(args, plan, requestId), stamp);
     if (plan.book) keepCalibreBook(db, plan.book, stamp);
     for (const tag of new Set((args.tags ?? []).map((t) => t.trim()).filter(Boolean))) {
@@ -1385,7 +1386,7 @@ const shown = (l: { kind: string; value: string | null }) => locatorText(l.kind,
  * gave. A quote whose page a caller supplied (unverified_page, page_disagrees) is reconciled instead: a pinned or
  * PDF page that agrees clears the flag; one that disagrees leaves the page and the flag for a person; a source
  * marked unpaginated turns unverified_page into page_disagrees. A locator set to anything else (a person's
- * correction), or one with a pending locator proposal, is left alone; `quote-mcp locators` lists those.
+ * correction), one a person set even to the anchor's place, or one with a pending locator proposal, is left alone; `quote-mcp locators` lists those.
  * docs/dev-briefs/unpaginated-locators.md §6.5.
  */
 function relabel(db: DB, c: AnchorChange, before: AnchorLabels | undefined, stamp: string, name = "corpus-mcp"): boolean {
@@ -1394,6 +1395,9 @@ function relabel(db: DB, c: AnchorChange, before: AnchorLabels | undefined, stam
   if (!q) return false;
   // A person is deciding its place (a pending proposal for its locator): the proposal would go stale.
   if (db.prepare("SELECT 1 FROM proposals WHERE quote_id = ? AND status = 'pending' AND json_extract(change, '$.locator') IS NOT NULL").get(c.quote_id)) return false;
+  // A person chose its place (an edit or an accepted proposal that set the locator): never overwritten, even when it
+  // matches what the old anchor gave. Other edits (a comment, the text) leave the place following its anchor.
+  if (db.prepare("SELECT 1 FROM history WHERE quote_id = ? AND kind = 'edited' AND json_type(after, '$.locator') IS NOT NULL").get(c.quote_id)) return false;
   const flags = JSON.parse(q.flags) as string[];
   const current = { kind: q.locator_kind, value: q.locator };
   const same = (a: { kind: string; value: string | null }, b: { kind: string; value: string | null }) =>

@@ -1438,6 +1438,20 @@ describe("unpaginated sources and non-blocking locators (docs/dev-briefs/unpagin
     expect(searchQuotes(db, { flag: "page_disagrees", status: "any" }).quotes.map((q) => q.id)).toEqual([marked]);
   });
 
+  it("never moves a place a person set, even one that matches the old anchor, but follows after other edits", async () => {
+    source("file", null, "7 Watching › The Glass Office");
+    const chosen = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;
+    const commented = saved(await addQuote(db, { work: "main:7", text: "a story we tell" }, options())).id;
+    // A person sets the place the anchor already gives; another fixes only the comment.
+    editQuote(db, { id: chosen, locator: "chap. 8" }, "jo@example.org");
+    editQuote(db, { id: chosen, locator: "chap. 7" }, "jo@example.org");
+    editQuote(db, { id: commented, comment: "Better words." }, "jo@example.org");
+    corpus.changes = [chosen, commented].map((id, i) => change(i + 1, id, { ...anchorOf(id), page_label: "64", end_page_label: "64", label_source: "pinned" }));
+    expect(await followAnchors(db, corpus)).toMatchObject({ relabelled: 1 });
+    expect(row(chosen)).toMatchObject({ locator_kind: "chapter", locator: "7" });
+    expect(row(commented)).toMatchObject({ locator_kind: "page", locator: "64" });
+  });
+
   it("leaves a chapter saved before section locators alone when the anchor only gains label_source", async () => {
     source("unpaginated", null, "Part One › Introduction");
     const id = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;
