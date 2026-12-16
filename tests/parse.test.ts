@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addKnownWords, dropCommonUnknowns, suspectTokens } from "../src/ocr.js";
-import { parseNote } from "../src/parse.js";
+import { parseNote, readLocator } from "../src/parse.js";
 
 // Real notes from the Business collection (2026-10-27 survey), by Zotero note key.
 
@@ -369,5 +369,16 @@ describe("OCR check on real false positives", () => {
 
   it("still flags an apostrophe with no opening mark (264ENPS2)", () => {
     expect(suspectTokens("aspect ot' self-esteem", dict)).toContainEqual({ token: "ot'", reason: "stray_apostrophe" });
+  });
+});
+
+describe("unpaginated locators in notes", () => {
+  it("reads a numbered chapter, section, or paragraph, and not a chapter named in prose", () => {
+    expect(readLocator("“Words.” (chap. 3)").locator).toMatchObject({ kind: "chapter", value: "3" });
+    expect(readLocator("“Words.” (sec. 7.2)").locator).toMatchObject({ kind: "section", value: "7.2" });
+    expect(readLocator("“Words.” (para. 12, Doe, Jane)")).toMatchObject({ locator: { kind: "paragraph", value: "12" }, chapterAuthor: "Doe, Jane" });
+    expect(readLocator("“Words.” (chapter iv)").locator).toMatchObject({ kind: "chapter", value: "IV" });
+    expect(readLocator("“Words.” (chapter on trust)").locator).toBeUndefined();
+    expect(readLocator("“Words.” (p. 63)").locator).toMatchObject({ kind: "page", value: "63" });
   });
 });

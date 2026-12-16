@@ -18,16 +18,17 @@ import { refreshSentences } from "./selection.js";
 
 export type DB = Database.Database;
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /**
- * The quotes table. A locator is a printed page, a Kindle location, or (for an EPUB, which has no pages) a
- * chapter: its number ("7.2") or, when the outline numbers none, its title.
+ * The quotes table. A locator is a printed page, a Kindle location, or, for a source with no printed pages (an
+ * EPUB, a PDF converted from one), a place in its outline: a chapter ("chap. 7"), a section ("sec. 7.2",
+ * "sec. Introduction"), or a paragraph ("para. 12"). docs/dev-briefs/unpaginated-locators.md §6.2.
  */
 const QUOTES_TABLE = `CREATE TABLE IF NOT EXISTS quotes (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'quote' CHECK (kind IN ('quote', 'note')),
   work_id INTEGER REFERENCES works(id), text TEXT NOT NULL, text_key TEXT NOT NULL,
-  locator_kind TEXT NOT NULL DEFAULT 'none' CHECK (locator_kind IN ('page', 'kindle', 'chapter', 'none')), locator TEXT, chapter_author TEXT,
+  locator_kind TEXT NOT NULL DEFAULT 'none' CHECK (locator_kind IN ('page', 'kindle', 'chapter', 'section', 'paragraph', 'none')), locator TEXT, chapter_author TEXT,
   comment TEXT, attribution TEXT, source_url TEXT,
   status TEXT NOT NULL CHECK (status IN ('transcribed', 'verified', 'unparsed')), grade TEXT, flags TEXT NOT NULL DEFAULT '[]',
   suspects TEXT NOT NULL DEFAULT '[]',
@@ -216,7 +217,8 @@ function migrate(db: DB): void {
   if (!columns("quotes").has("provenance")) db.exec("ALTER TABLE quotes ADD COLUMN provenance TEXT");
   // 10: each quote's sentence check, added before the copy below too, which takes it.
   if (!columns("quotes").has("sentence")) db.exec("ALTER TABLE quotes ADD COLUMN sentence TEXT");
-  if (!quotesSql.includes("'chapter'")) rebuildQuotes(db);
+  // 12: section and paragraph locators, for sources with no printed pages; the same copy allows them.
+  if (!quotesSql.includes("'paragraph'")) rebuildQuotes(db);
   backfillProvenance(db);
   // 9: each concept's WordNet synset, as the WordNet server describes its link (src/wordnet.ts); the term sync fills it.
   if (!columns("concepts").has("synset")) db.exec("ALTER TABLE concepts ADD COLUMN synset TEXT");

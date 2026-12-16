@@ -6,7 +6,7 @@ import type { DB } from "./db.js";
 import { type CslItem, citationRenderer } from "./citations.js";
 import { citekeyOf, zoteroToCsl } from "./csl.js";
 import { type Visibility, bibtex, plainText, visible } from "./public.js";
-import { citeQuote, locatorText, workSummary } from "./queries.js";
+import { citeQuote, currentAnchor, locatorText, workSummary } from "./queries.js";
 import { HELD_SQL, refreshSentences } from "./selection.js";
 import { type ConceptSet, currentSets, definitionOf, resolveSet } from "./sets.js";
 import type { Intro } from "./intro.js";
@@ -79,8 +79,9 @@ type Row = Record<string, unknown>;
 const json = <T>(v: unknown, fallback: T): T => (typeof v === "string" && v ? (JSON.parse(v) as T) : fallback);
 
 /** The numeric page a locator starts at, for ordering a work's quotes; null for none or a Kindle location. */
-function pageOf(kind: string, locator: string | null): number | null {
-  if (kind !== "page" || !locator) return null;
+function pageOf(kind: string, locator: string | null, anchorPage?: unknown): number | null {
+  // A quote cited by chapter or section sorts by its place in the file, which is never shown.
+  if (kind !== "page" || !locator) return typeof anchorPage === "number" && anchorPage >= 0 ? anchorPage + 1 : null;
   const n = Number.parseInt(locator, 10);
   return Number.isFinite(n) && n > 0 ? n : null;
 }
@@ -155,7 +156,8 @@ function fill(store: DB, snap: Database.Database, o: SnapshotOptions): void {
     insert("records", {
       id: q.id, kind: note ? "note" : "quote", work_id: work, text, note: noteWords, comment: shownComment,
       locator: words ? locatorText(q.locator_kind as string, (q.locator as string) ?? null) : null,
-      page: pageOf(q.locator_kind as string, (q.locator as string) ?? null),
+      page: pageOf(q.locator_kind as string, (q.locator as string) ?? null,
+        q.status === "verified" && q.locator_kind !== "page" ? currentAnchor(store, q.id as number)?.start_page : undefined),
       chapter_author: words ? (q.chapter_author as string) ?? null : null,
       attribution: words ? (q.attribution as string) ?? null : null,
       pandoc: words ? citeQuote(store, q.id as number).pandoc : null,

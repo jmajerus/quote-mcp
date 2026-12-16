@@ -49,9 +49,13 @@ Each result has its kind, text (a note's words are in `note`), work, locator, ta
 ## cite_quote
 
 Returns the quote, a CSL JSON item for its work, the locator, the Better BibTeX citekey, and a Pandoc
-citation such as `[@roberts1993victory, p. 44]`. A quote from an EPUB, which has no pages, is located by
-chapter: `chap. 7.2`, the number of the deepest numbered title in corpus-mcp's section path, or the section's
-title when none is numbered (written `{chap. Introduction}` for Pandoc).
+citation such as `[@roberts1993victory, p. 44]`. A quote from a source with no printed pages (an EPUB or
+MOBI, a PDF converted from one, or one pinned `unpaginated: true`) is located by its place in the outline, from
+corpus-mcp's or papers-mcp's section path: `chap. 7` for a numbered chapter, `sec. 7.2` for a numbered section,
+or `sec. Introduction` for the deepest title when none is numbered (written `{sec. Introduction}` for Pandoc).
+One with no outline either is cited by the work alone, flagged `unpaginated`. A file position (`file_page`) is
+never cited as a page. Quotes saved before section locators keep their `chap. …` locators. See
+[the unpaginated-locators brief](dev-briefs/unpaginated-locators.md).
 
 A work not in Zotero yet is cited from what it came from. For a Calibre book that add_quote checked the words
 against, that's the citekey corpus-mcp has for the book (Calibre's, one pinned there, or a matched Zotero
@@ -59,7 +63,8 @@ item's), or else the one corpus-mcp proposes; `csl` is built from the Calibre me
 which key it is and that the work isn't filed yet. The import refreshes corpus-mcp's record of these books
 from its books feed. Only a work imported from the old site is cited from that site's record. `item_type` is the stored Zotero type. CSL `type` is Zotero's type for that
 item, so a journal article is an article and a podcast is a broadcast. An item type Zotero does not map is
-a document. `warnings` says what to check first: no page, possible OCR errors, a work
+a document. `warnings` says what to check first: no page, a page from a PDF whose numbering isn't pinned
+(`unverified_page`) or that disagrees with the source's numbering (`page_disagrees`), possible OCR errors, a work
 not yet filed in Zotero. When a work has several editions in Zotero, `editions` lists each one's citekey;
 cite the edition the page number belongs to. On a note, it gives the work and the place, and says there's
 no quotation to cite.

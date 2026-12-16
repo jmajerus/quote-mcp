@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, surroundings, zoteroRefresher } from "../src/capture.js";
+import { type AnchorChange, type Book, type CorpusClient, CorpusError, type CorpusQuote, type Verified, addQuote, containsRun, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, surroundings, zoteroRefresher } from "../src/capture.js";
 import http from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -713,24 +713,42 @@ describe("EPUB chapters and works not in Zotero", () => {
     expect(chapterLocator(null)).toBeNull();
   });
 
-  it("keeps an EPUB quote's chapter as its locator, and cites it by chapter", async () => {
+  it("reads a chapter or section locator from a section path for a source with no printed pages", async () => {
+    const { structuralLocator, parseLocator } = await import("../src/queries.js");
+    expect(structuralLocator("Part Two › 7 Watching Work › 7.2 The Glass Office")).toEqual({ kind: "section", value: "7.2" });
+    expect(structuralLocator("7 Watching › The Glass Office")).toEqual({ kind: "chapter", value: "7" });
+    expect(structuralLocator("Chapter IV: Ends")).toEqual({ kind: "chapter", value: "IV" });
+    expect(structuralLocator("Chapter 7.2 Odd")).toEqual({ kind: "chapter", value: "7.2" });
+    expect(structuralLocator("Part One › Section 3 Scope")).toEqual({ kind: "section", value: "3" });
+    expect(structuralLocator("Part One › Introduction")).toEqual({ kind: "section", value: "Introduction" });
+    expect(structuralLocator("Seven - Reconciliation")).toEqual({ kind: "chapter", value: "7" });
+    expect(structuralLocator("7.\u200b2 The Chinese Panopticon")).toEqual({ kind: "section", value: "7.2" });
+    expect(structuralLocator(null)).toBeNull();
+    expect(parseLocator("sec. Introduction")).toEqual({ kind: "section", value: "Introduction" });
+    expect(parseLocator("§ 4")).toEqual({ kind: "section", value: "4" });
+    expect(parseLocator("para. 12")).toEqual({ kind: "paragraph", value: "12" });
+    expect(parseLocator("chap. 3")).toEqual({ kind: "chapter", value: "3" });
+    expect(parseLocator("pp. 44-45")).toEqual({ kind: "page", value: "44-45" });
+  });
+
+  it("keeps an EPUB quote's numbered section as its locator, and cites it by section", async () => {
     epub();
     const r = await addQuote(db, { work: "main:7", text: "Work is a story" }, options());
     const q = saved(r);
-    expect(q).toMatchObject({ status: "verified", locator: "chap. 7.2", flags: [] });
-    expect(db.prepare("SELECT locator_kind, locator, comment FROM quotes WHERE id = ?").get(q.id)).toEqual({ locator_kind: "chapter", locator: "7.2", comment: `Section: ${SECTION}` });
+    expect(q).toMatchObject({ status: "verified", locator: "sec. 7.2", flags: [] });
+    expect(db.prepare("SELECT locator_kind, locator, comment FROM quotes WHERE id = ?").get(q.id)).toEqual({ locator_kind: "section", locator: "7.2", comment: `Section: ${SECTION}` });
     const c = citeQuote(db, q.id);
-    expect(c).toMatchObject({ locator: { label: "chapter", locator: "7.2" }, locator_text: "chap. 7.2", position: { section: SECTION } });
+    expect(c).toMatchObject({ locator: { label: "section", locator: "7.2" }, locator_text: "sec. 7.2", position: { section: SECTION } });
     expect(c.warnings.join(" ")).not.toMatch(/no page/);
     expect(searchQuotes(db, { flag: "no_locator", status: "any" }).quotes.map((x) => x.id)).not.toContain(q.id);
   });
 
-  it("brackets an unnumbered chapter for Pandoc", async () => {
+  it("cites an unnumbered heading as a section, bracketed for Pandoc", async () => {
     epub("Introduction");
     unfiledBook.citekey = "roe2020unfiled";
     try {
       const id = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options())).id;
-      expect(citeQuote(db, id)).toMatchObject({ locator_text: "chap. Introduction", pandoc: "[@roe2020unfiled, {chap. Introduction}]" });
+      expect(citeQuote(db, id)).toMatchObject({ locator_text: "sec. Introduction", pandoc: "[@roe2020unfiled, {sec. Introduction}]" });
     } finally {
       unfiledBook.citekey = null;
     }
@@ -753,7 +771,7 @@ describe("EPUB chapters and works not in Zotero", () => {
     feed([mobbingBook, { ...unfiledBook, proposed_citekey: "roe2020unfiled" }]);
     expect(await refreshCalibreBooks(db, corpus)).toMatchObject({ books: 1, updated: 1 });
     c = citeQuote(db, id);
-    expect(c).toMatchObject({ citekey: "roe2020unfiled", pandoc: "[@roe2020unfiled, chap. 7.2]", csl: { id: "roe2020unfiled" } });
+    expect(c).toMatchObject({ citekey: "roe2020unfiled", pandoc: "[@roe2020unfiled, sec. 7.2]", csl: { id: "roe2020unfiled" } });
     expect(c.warnings.join(" ")).toMatch(/isn't filed in Zotero yet.*proposes/);
     // Unchanged since: one short request, nothing written.
     expect(await refreshCalibreBooks(db, corpus)).toMatchObject({ updated: 0, unchanged: true });
@@ -762,7 +780,7 @@ describe("EPUB chapters and works not in Zotero", () => {
     feed([{ ...unfiledBook, citekey: "roe2020story", citekey_source: "pinned", proposed_citekey: "roe2020unfiled" }], '"e2"');
     await refreshCalibreBooks(db, corpus);
     c = citeQuote(db, id);
-    expect(c).toMatchObject({ citekey: "roe2020story", pandoc: "[@roe2020story, chap. 7.2]" });
+    expect(c).toMatchObject({ citekey: "roe2020story", pandoc: "[@roe2020story, sec. 7.2]" });
     expect(c.warnings.join(" ")).toMatch(/isn't filed in Zotero yet\. The citekey is the one corpus-mcp has/);
   });
 
@@ -800,7 +818,7 @@ describe("EPUB chapters and works not in Zotero", () => {
     const id = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options())).id;
     corpus.booksFeed = async () => ({ etag: '"e3"', books: [{ ...unfiledBook, calibre_uuid: unfiledBook.calibre_uuid.toUpperCase(), citekey: "roe2020story" }] });
     expect(await refreshCalibreBooks(db, corpus)).toMatchObject({ updated: 1 });
-    expect(citeQuote(db, id)).toMatchObject({ citekey: "roe2020story", pandoc: "[@roe2020story, chap. 7.2]" });
+    expect(citeQuote(db, id)).toMatchObject({ citekey: "roe2020story", pandoc: "[@roe2020story, sec. 7.2]" });
     expect(db.prepare("SELECT calibre_uuid FROM calibre_books").pluck().all()).toEqual([unfiledBook.calibre_uuid]);
   });
 
@@ -809,7 +827,7 @@ describe("EPUB chapters and works not in Zotero", () => {
     unfiledBook.citekey = "roe2020unfiled";
     try {
       const id = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options())).id;
-      expect(citeQuote(db, id)).toMatchObject({ citekey: "roe2020unfiled", pandoc: "[@roe2020unfiled, chap. 7.2]" });
+      expect(citeQuote(db, id)).toMatchObject({ citekey: "roe2020unfiled", pandoc: "[@roe2020unfiled, sec. 7.2]" });
     } finally {
       unfiledBook.citekey = null;
     }
@@ -836,8 +854,8 @@ describe("EPUB chapters and works not in Zotero", () => {
     epub();
     const id = saved(await addQuote(db, { work: "main:7", text: "Work is a story" }, options())).id;
     const other = saved(await addQuote(db, { work: "main:7", text: "a story we tell ourselves" }, options())).id;
-    // As the zero-width space in "7.\u200b2" left them: the parent chapter.
-    db.prepare("UPDATE quotes SET locator = '7' WHERE id IN (?, ?)").run(id, other);
+    // As the zero-width space in "7.\u200b2" left them, before section locators: the parent chapter.
+    db.prepare("UPDATE quotes SET locator_kind = 'chapter', locator = '7' WHERE id IN (?, ?)").run(id, other);
     db.prepare("UPDATE quotes SET edited = 1 WHERE id = ?").run(other);
     expect(fillChapterLocators(db)).toEqual([{ id, section: SECTION, from: "chap. 7", locator: "chap. 7.2", comment_section: true }]);
     fillChapterLocators(db, { apply: true, actor: "authoring" });
@@ -959,34 +977,31 @@ describe("file_page and page_label", () => {
     expect(await addQuote(db, { work: "main:42", text: TEXT, request_id: "r-1" }, options())).toMatchObject({ saved: false, book: { book_id: "main:42" }, position });
   });
 
-  it("refuses a file_page when the anchor doesn't say which file pages it spans", async () => {
+  it("saves at the passage found when the anchor doesn't say which file pages it spans", async () => {
     corpus.verify = async (r) => ({ match: true, exact: true, text: r.text, locator: "p. 40", page_label: "40", section: null,
       anchor: { calibre_uuid: mobbingBook.calibre_uuid, sha256: "abc", start_offset: 0, text: r.text }, book: mobbingBook });
-    const e = await mismatch(addQuote(db, { work: "main:42", text: TEXT, file_page: 40 }, options()));
-    expect(e.message).toMatch(/at an unknown file_page and page_label "40", but file_page 40 was given/);
-    expect(await addQuote(db, { work: "main:42", text: TEXT, page_label: "40" }, options())).toMatchObject({ saved: true });
+    expect(await addQuote(db, { work: "main:42", text: TEXT, file_page: 40 }, options())).toMatchObject({ saved: true, quote: { locator: "p. 40" } });
   });
 
-  it("refuses, naming both, when the page_label or file_page given isn't where the passage is", async () => {
+  it("saves a file_page off from the passage with a warning, and still refuses a disagreeing page_label from a server without label_source", async () => {
     const before = count();
+    // Without label_source, a page_label may be a file position: a disagreement can't be settled, so it is refused as before.
     const label = await mismatch(addQuote(db, { work: "main:42", text: TEXT, page_label: "392" }, options()));
     expect(label.message).toMatch(/found the passage in Mobbing \(main:42\) at file_page 40 and page_label "40", but page_label "392" was given\. Nothing was saved\./);
     expect(label.data).toMatchObject({ error: "page-mismatch", given: { page_label: "392" }, found: { file_page: 40, page_label: "40" } });
-    const both = await mismatch(addQuote(db, { work: "main:42", text: TEXT, file_page: 422, page_label: "40" }, options()));
-    expect(both.message).toMatch(/but file_page 422 and page_label "40" was given/);
-    expect(both.data).toMatchObject({ error: "page-mismatch", given: { file_page: 422, page_label: "40" } });
-    const file = await mismatch(addQuote(db, { work: "main:42", text: TEXT, file_page: 41 }, options()));
-    expect(file.data).toMatchObject({ error: "page-mismatch", given: { file_page: 41 }, found: { file_page: 40 } });
     expect(count()).toBe(before);
+    // A file_page is only where the search starts: the passage is saved where it was found.
+    const off = await addQuote(db, { work: "main:42", text: TEXT, file_page: 41 }, options());
+    expect(off).toMatchObject({ saved: true, quote: { locator: "p. 40" }, position: { file_page: 40 } });
+    expect((off.warnings as string[]).join(" ")).toMatch(/found on file_page 40 \(hint was file_page 41\); saved at file_page 40/);
   });
 
-  it("refuses a page_label for a book with no printed pages", async () => {
+  it("saves a page_label given for a book with no printed pages, by its section, with a warning", async () => {
     corpus.verify = async (r) => ({ match: true, exact: true, text: r.text, locator: null, page_label: null, section: "7.2 The Glass Office",
       anchor: { calibre_uuid: unfiledBook.calibre_uuid, sha256: "abc", start_page: 80, start_offset: 0, text: r.text }, book: unfiledBook });
-    const e = await mismatch(addQuote(db, { work: "main:7", text: "Work is a story", page_label: "392" }, options()));
-    expect(e.message).toMatch(/file_page 81 and no page_label \(an EPUB or MOBI has no printed pages/);
-    const r = await addQuote(db, { work: "main:7", text: "Work is a story", file_page: 81 }, options());
-    expect(r).toMatchObject({ saved: true, position: { page_label: null, file_page: 81, section: "7.2 The Glass Office" } });
+    const r = await addQuote(db, { work: "main:7", text: "Work is a story", page_label: "392" }, options());
+    expect(r).toMatchObject({ saved: true, quote: { locator: "sec. 7.2", flags: [] }, position: { page_label: null, file_page: 81, section: "7.2 The Glass Office" } });
+    expect((r.warnings as string[]).join(" ")).toMatch(/no printed page numbers, so page_label "392" was not used; located as sec\. 7\.2/);
   });
 
   it("keeps the deprecated page as it was: the printed page, a starting point, and not checked", async () => {
@@ -1307,5 +1322,140 @@ describe("the refers_back worklist", () => {
     } finally {
       await client.close();
     }
+  });
+});
+
+describe("unpaginated sources and non-blocking locators (docs/dev-briefs/unpaginated-locators.md)", () => {
+  const TEXT = "Work is a story";
+  const change = (seq: number, quote_id: number, anchor: Record<string, unknown>): AnchorChange => ({ seq, quote_id, kind: "reanchored", status: "verified", anchor, at: "2026-12-16T00:00:00Z" });
+  const anchorOf = (id: number) => JSON.parse(db.prepare("SELECT raw FROM quote_origins WHERE quote_id = ?").pluck().get(id) as string).anchor;
+  const row = (id: number) => db.prepare("SELECT locator_kind, locator, flags, grade FROM quotes WHERE id = ?").get(id) as { locator_kind: string; locator: string | null; flags: string; grade: string };
+  const flagsOf = (id: number) => JSON.parse(row(id).flags) as string[];
+  /** corpus-mcp after Phase 0: a source with this label_source, the passage on file page 81 with this printed label. */
+  const source = (label_source: string, page_label: string | null, section: string | null = "Chapter 3: Watching") => {
+    corpus.verify = async (r) => ({ match: true, exact: true, text: r.text, locator: page_label ? `p. ${page_label}` : null, page_label, section, label_source,
+      anchor: { calibre_uuid: unfiledBook.calibre_uuid, sha256: "abc", start_page: 80, start_offset: 0, end_page: 80, end_offset: 15, page_label, end_page_label: page_label,
+        label_source, section, text: r.text, prefix: "", suffix: "" }, book: unfiledBook });
+  };
+  const warned = (r: Record<string, unknown>) => (r.warnings as string[]).join(" ");
+
+  it("never refuses a verified passage over pagination", async () => {
+    source("unpaginated", null);
+    const r = await addQuote(db, { work: "main:7", text: TEXT, page_label: "81" }, options());
+    expect(r).toMatchObject({ saved: true, quote: { locator: "chap. 3" }, position: { label_source: "unpaginated" } });
+    expect(warned(r)).toMatch(/no printed page numbers, so page_label "81" was not used; located as chap\. 3/);
+  });
+
+  it("keeps a page given for a PDF whose numbering is file positions, flagged, and never cites a file position", async () => {
+    source("file", null);
+    const given = await addQuote(db, { work: "main:7", text: TEXT, page_label: "27" }, options());
+    expect(given).toMatchObject({ saved: true, quote: { locator: "p. 27", flags: ["unverified_page"], grade: "B" } });
+    expect(warned(given)).toMatch(/Kept your page_label "27" because this PDF's page numbering isn't pinned yet/);
+    expect(citeQuote(db, saved(given).id).warnings.join(" ")).toMatch(/cited using the page that was supplied/);
+    const bare = await addQuote(db, { work: "main:7", text: "a story we tell" }, options());
+    expect(bare).toMatchObject({ saved: true, quote: { locator: "chap. 3", flags: ["unverified_page"] } });
+    expect(citeQuote(db, saved(bare).id).warnings.join(" ")).toMatch(/cited by chapter\/section/);
+  });
+
+  it("lets pinned or PDF numbering override a page given, and keeps a page given over inferred numbering", async () => {
+    source("pinned", "40");
+    const pinned = await addQuote(db, { work: "main:7", text: TEXT, page_label: "99" }, options());
+    expect(pinned).toMatchObject({ saved: true, quote: { locator: "p. 40", flags: [] } });
+    expect(warned(pinned)).toMatch(/Source prints p\. 40, not p\. 99; saved as p\. 40/);
+    source("inferred", "28");
+    const inferred = await addQuote(db, { work: "main:7", text: "a story we tell", page_label: "27" }, options());
+    expect(inferred).toMatchObject({ saved: true, quote: { locator: "p. 27", flags: ["page_disagrees"], grade: "B" } });
+    expect(warned(inferred)).toMatch(/\(inferred\) puts this on p\. 28; kept your p\. 27/);
+  });
+
+  it("flags a source with no printed pages and no outline unpaginated, not no_locator, and keeps it grade A", async () => {
+    source("unpaginated", null, null);
+    const r = await addQuote(db, { work: "main:7", text: TEXT }, options());
+    expect(r).toMatchObject({ saved: true, quote: { locator: null, flags: ["unpaginated"], grade: "A" } });
+    expect(citeQuote(db, saved(r).id).warnings.join(" ")).toMatch(/no printed page numbers or chapter outline/);
+  });
+
+  it("saves a transcribed quote's chapter, section, or paragraph as given", async () => {
+    const work = (db.prepare("SELECT id FROM works LIMIT 1").pluck().get() as number);
+    const key = `quote:${work}`;
+    for (const [locator, shown] of [["chap. 3", "chap. 3"], ["sec. Introduction", "sec. Introduction"], ["para. 4", "para. 4"], ["Kindle loc. 208", "Kindle loc. 208"], ["p. 44", "p. 44"]]) {
+      const r = await addQuote(db, { work: key, text: `A transcribed passage at ${locator}`, locator }, options());
+      expect(saved(r).locator).toBe(shown);
+    }
+  });
+
+  it("follows a page to a section when the PDF is marked unpaginated, and back when printed pages are pinned", async () => {
+    source("file", null, "7 Watching › The Glass Office");
+    const id = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;
+    expect(row(id)).toMatchObject({ locator_kind: "chapter", locator: "7" });
+    expect(flagsOf(id)).toContain("unverified_page");
+    // Pinned: the page it prints.
+    corpus.changes = [change(1, id, { ...anchorOf(id), page_label: "64", end_page_label: "64", label_source: "pinned" })];
+    expect(await followAnchors(db, corpus)).toMatchObject({ relabelled: 1 });
+    expect(row(id)).toMatchObject({ locator_kind: "page", locator: "64", grade: "A" });
+    expect(flagsOf(id)).not.toContain("unverified_page");
+    // Marked unpaginated: back to its chapter.
+    corpus.changes.push(change(2, id, { ...anchorOf(id), page_label: null, end_page_label: null, label_source: "unpaginated" }));
+    expect(await followAnchors(db, corpus)).toMatchObject({ relabelled: 1 });
+    expect(row(id)).toMatchObject({ locator_kind: "chapter", locator: "7" });
+    expect(db.prepare("SELECT after FROM history WHERE quote_id = ? AND kind = 'locator' ORDER BY id DESC LIMIT 1").pluck().get(id)).toBe('{"locator":"chap. 7"}');
+  });
+
+  it("reconciles a page given when the PDF is pinned: agreeing clears the flag, disagreeing leaves it for a person", async () => {
+    source("file", null);
+    const agrees = saved(await addQuote(db, { work: "main:7", text: TEXT, page_label: "27" }, options())).id;
+    const differs = saved(await addQuote(db, { work: "main:7", text: "a story we tell", page_label: "27" }, options())).id;
+    const marked = saved(await addQuote(db, { work: "main:7", text: "we tell ourselves", page_label: "27" }, options())).id;
+    corpus.changes = [
+      change(1, agrees, { ...anchorOf(agrees), page_label: "27", end_page_label: "27", label_source: "pinned" }),
+      change(2, differs, { ...anchorOf(differs), page_label: "28", end_page_label: "28", label_source: "pinned" }),
+      change(3, marked, { ...anchorOf(marked), label_source: "unpaginated" }),
+    ];
+    await followAnchors(db, corpus);
+    expect(row(agrees)).toMatchObject({ locator: "27" });
+    expect(flagsOf(agrees)).toEqual([]);
+    expect(row(differs)).toMatchObject({ locator: "27" });
+    expect(flagsOf(differs)).toContain("unverified_page");
+    expect(row(marked)).toMatchObject({ locator: "27" });
+    expect(flagsOf(marked)).toEqual(["page_disagrees"]);
+    expect(searchQuotes(db, { flag: "page_disagrees", status: "any" }).quotes.map((q) => q.id)).toEqual([marked]);
+  });
+
+  it("leaves a chapter saved before section locators alone when the anchor only gains label_source", async () => {
+    source("unpaginated", null, "Part One › Introduction");
+    const id = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;
+    db.prepare("UPDATE quotes SET locator_kind = 'chapter', locator = 'Introduction' WHERE id = ?").run(id);
+    corpus.changes = [change(1, id, { ...anchorOf(id), sha256: "def" })];
+    expect(await followAnchors(db, corpus)).toMatchObject({ relabelled: 0 });
+    expect(row(id)).toMatchObject({ locator_kind: "chapter", locator: "Introduction" });
+    expect(fillChapterLocators(db)).toEqual([]);
+  });
+
+  it("backfills quotes saved before label_source: a file position becomes its chapter, a page given is flagged, a pending proposal is left", async () => {
+    // As add_quote saved them before Phase 0, from a server that sent file positions as page_label.
+    corpus.verify = async (r) => ({ match: true, exact: true, text: r.text, locator: "p. 81", page_label: "81", section: "Chapter 3: Watching",
+      anchor: { calibre_uuid: unfiledBook.calibre_uuid, sha256: "abc", start_page: 80, start_offset: 0, end_page: 80, end_offset: 15, page_label: "81", end_page_label: "81",
+        section: "Chapter 3: Watching", text: r.text, prefix: "", suffix: "" }, book: unfiledBook });
+    const position = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;
+    const supplied = saved(await addQuote(db, { work: "main:7", text: "a story we tell" }, options())).id;
+    const proposed = saved(await addQuote(db, { work: "main:7", text: "we tell ourselves" }, options())).id;
+    db.prepare("UPDATE quotes SET locator = '12' WHERE id = ?").run(supplied);
+    db.prepare(`INSERT INTO proposals (quote_id, change, before, rationale, proposer, created_at) VALUES (?, '{"locator":"p. 10"}', '{"locator":"p. 81"}', 'two-up', 'agent', 'now')`).run(proposed);
+    // Phase 0's first refresh: the same anchors, now saying their labels are file positions.
+    corpus.changes = [position, supplied, proposed].map((id, i) => change(i + 1, id, { ...anchorOf(id), page_label: null, end_page_label: null, label_source: "file" }));
+    // followAnchors moves the one still at its file position, and leaves the one with a pending proposal.
+    expect(await followAnchors(db, corpus)).toMatchObject({ relabelled: 1 });
+    expect(row(position)).toMatchObject({ locator_kind: "chapter", locator: "3" });
+    db.prepare("UPDATE quotes SET locator_kind = 'page', locator = '81', flags = '[]' WHERE id = ?").run(position);
+    const dry = fillPlaceLocators(db);
+    expect(dry.map((f) => [f.id, f.from, f.to, f.left ?? null])).toEqual([
+      [position, "p. 81", "chap. 3", null], [supplied, "p. 12", "p. 12", null], [proposed, "p. 81", "chap. 3", "proposal"]]);
+    fillPlaceLocators(db, { apply: true, actor: "authoring" });
+    expect(row(position)).toMatchObject({ locator_kind: "chapter", locator: "3" });
+    expect(flagsOf(position)).toEqual(["unverified_page"]);
+    expect(row(supplied)).toMatchObject({ locator: "12" });
+    expect(flagsOf(supplied)).toEqual(["unverified_page"]);
+    expect(row(proposed)).toMatchObject({ locator: "81" });
+    expect(fillPlaceLocators(db).filter((f) => !f.left)).toEqual([]);
   });
 });

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUSINESS_AND_LITERATURE, addAuthors, authorFills, mirrorItems } from "./authors.js";
 import { canonicalizeCitekeys, loadBiblioCatalogue } from "./bibkeys.js";
-import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
+import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
 import { holdingsConfig } from "./holdings-worklist.js";
 import { papersClient, papersConfig, refreshPaperItems } from "./papers.js";
 import { SCHEMA_VERSION, openDb, openExisting } from "./db.js";
@@ -631,8 +631,16 @@ async function locatorsCommand() {
     const pages = await fillPageLocators(db, corpus ? corpusClient(corpus) : null, { apply, ids, actor });
     for (const f of pages) console.log(`  ${f.id}: p. ${f.from} → p. ${f.to}${f.source === "anchor" ? "  (from the stored anchor)" : ""}${f.edited ? "  (edited by a person: left alone)" : ""}`);
     const moved = pages.filter((f) => !f.edited).length;
-    console.log(`${moved} quote${moved === 1 ? "" : "s"} ${apply ? "moved" : "would move"} to the printed page the passage is on.${apply ? "" : " Dry run: nothing was saved; --apply writes it."}`);
-    if (apply && (fills.length || moved)) publishFrom(db);
+    console.log(`${moved} quote${moved === 1 ? "" : "s"} ${apply ? "moved" : "would move"} to the printed page the passage is on.`);
+    // Quotes saved before corpus-mcp and papers-mcp sent label_source (docs/dev-briefs/unpaginated-locators.md §6.5).
+    const places = fillPlaceLocators(db, { apply, ids, actor });
+    for (const f of places) {
+      const why = f.left === "edited" ? "  (edited by a person: left alone)" : f.left === "proposal" ? "  (a proposal is pending: left for review)" : "";
+      console.log(`  ${f.id}: ${f.from ?? "(none)"} → ${f.to ?? "(none)"}  [${f.flags.join(", ")}]  ${f.reason}${why}`);
+    }
+    const placed = places.filter((f) => !f.left).length;
+    console.log(`${placed} quote${placed === 1 ? "" : "s"} ${apply ? "given" : "would get"} the place their source's page labels support.${apply ? "" : " Dry run: nothing was saved; --apply writes it."}`);
+    if (apply && (fills.length || moved || placed)) publishFrom(db);
   } finally {
     db.close();
   }
