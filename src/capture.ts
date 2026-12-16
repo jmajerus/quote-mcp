@@ -1435,8 +1435,17 @@ function relabel(db: DB, c: AnchorChange, before: AnchorLabels | undefined, stam
   }
   // Still what the old anchor gave (or, for a chapter saved before section locators, what it gave then).
   const follows = same(current, from) || (current.kind === "chapter" && current.value === chapterLocator(before?.section));
-  if (!follows || same(from, to)) return false;
+  if (!follows) return false;
   const kept = flags.filter((f) => !PLACE_FLAGS.includes(f));
+  if (same(from, to)) {
+    // The same place, on a source whose pages are now known for what they are (file positions found to be an
+    // unpaginated converter's, say): only the flags the place sets change.
+    const newFlags = [...kept, ...anchorFlags(after, to)];
+    if ([...newFlags].sort().join() === [...flags].sort().join()) return false;
+    const why = after.label_source === "unpaginated" ? `the ${noun} file has no printed pages, so ${shown(to) ?? "the work alone"} is the place to cite`
+      : `the ${noun} page labels are now ${after.label_source ?? "known"}`;
+    return setFlags(newFlags, why);
+  }
   const reason = to.kind === "page" ? `the ${noun} pages were relabelled, and the passage is on printed page ${to.value}`
     : after.label_source === "unpaginated" ? `the ${noun} file has no printed pages, so the passage is located by ${shown(to) ?? "the work alone"}`
     : after.label_source === "file" ? `the ${noun} page numbers are file positions, not printed pages, so the passage is located by ${shown(to) ?? "the work alone"}`

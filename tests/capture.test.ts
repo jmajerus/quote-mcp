@@ -1452,6 +1452,17 @@ describe("unpaginated sources and non-blocking locators (docs/dev-briefs/unpagin
     expect(row(commented)).toMatchObject({ locator_kind: "page", locator: "64" });
   });
 
+  it("clears unverified_page when a file-position PDF is found to have no printed pages, keeping its chapter", async () => {
+    source("file", null);
+    const id = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;
+    expect(row(id)).toMatchObject({ locator_kind: "chapter", locator: "3", grade: "B" });
+    corpus.changes = [change(1, id, { ...anchorOf(id), label_source: "unpaginated" })];
+    expect(await followAnchors(db, corpus)).toMatchObject({ relabelled: 1 });
+    expect(row(id)).toMatchObject({ locator_kind: "chapter", locator: "3", grade: "A" });
+    expect(flagsOf(id)).toEqual([]);
+    expect(db.prepare("SELECT kind FROM history WHERE quote_id = ? ORDER BY id DESC LIMIT 1").pluck().get(id)).toBe("flags");
+  });
+
   it("leaves a chapter saved before section locators alone when the anchor only gains label_source", async () => {
     source("unpaginated", null, "Part One › Introduction");
     const id = saved(await addQuote(db, { work: "main:7", text: TEXT }, options())).id;

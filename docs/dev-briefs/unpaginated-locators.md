@@ -580,6 +580,33 @@ Each step is independently deployable and safe while other services are still on
 
 ---
 
+## 9b. Phase 2 dry run and Phase 3 decisions (owner, 2026-12-16)
+
+The dry run (corpus-mcp PR #70, read-only against the live index, all 570 `file` PDFs, margins read) found:
+
+| Change | Books | Quotes that move |
+|---|---|---|
+| Tier 1 → `unpaginated` (449 calibre, 447 of them one calibre 3.48.0 batch; 1 Chrome print) | 450 | 44 (stay chap./sec.; `unverified_page` cleared) |
+| → `inferred`, offset 0 (labels unchanged) | 15 | 0 |
+| → `inferred`, offset ≠ 0 | 85 | 6 (*Chemistry: Atoms First*, *Introduction to Oceanography*: offset 10, full agreement) |
+| Tier 2 hint (Prince/Pressbooks) | 1 | 0 |
+| stays `file` | 19 | 0 |
+
+57 of the 100 inferred were found only with margins. Decisions:
+
+1. **Tier 1 on** in corpus-mcp (and papers-mcp, with its own dry run).
+2. **A stricter bar for promoting `inferred` without a pin**, in pdf-text (so both services share it): at
+   least 5 agreeing folios, or most contents entries agreeing (and no weak-folio-only numbering such as
+   2 of 3). Below the bar the PDF stays `file`, with the inferred numbering offered as a suggested pin in the
+   outline. Cases that prompted it: main:51 / main:686 (*Democracy and Fake News*, 2 of 3 folios),
+   main:163 (1 of 11 folios, 61 of 96 contents). A pdf-text release carries it.
+3. **Decide at extraction, with margins**, store the decision (`label_source` and labels), and run a one-off
+   backfill over existing `file` PDFs, throttled as the dry run was. Margins text is not stored.
+4. **quote-mcp** clears `unverified_page` when a `file` anchor becomes `unpaginated` with the same place
+   (a flags-only transition in `relabel()`); deployed before Tier 1 is enabled.
+5. **papers-mcp** adopts the new pdf-text release's `decideLabels` (its 17 `inferred` PDFs are re-judged
+   by the stricter bar), after its own dry run of what would change.
+
 ## 9a. Known gap: two-up PDFs
 
 A PDF scanned two printed pages per sheet (one file page carries pp. 9–10) can't be described by
