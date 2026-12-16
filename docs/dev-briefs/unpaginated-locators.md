@@ -464,9 +464,11 @@ never overwritten; `quote-mcp locators` lists it as left alone.
 ### `iasp-mcp` (`src/quote-check.ts`)
 
 - Extend `normLocator()` to normalize `para.` / `paragraph` / `¶` → `para.` and `pt.` / `part` → `pt.`.
-- In `locatorsAgree(cited, saved)`, treat `chap. <title>` and `sec. <title>` as agreeing when `<title>`
-  is an unnumbered heading (so existing drafts citing `chap. Introduction` stay clean against
-  `sec. Introduction`, and vice versa).
+- In `locatorsAgree(cited, saved)`, treat `chap. X` and `sec. X` as agreeing whenever `X` is the same,
+  numbered or not (so drafts citing `chap. Introduction` or `chap. 7.2` stay clean against `sec. Introduction`
+  or `sec. 7.2`, and vice versa). Broadened from "unnumbered headings only" during review: `quote-mcp` can
+  move an old `chap.` quote to `sec.` when its anchor changes (§6.5). Pandoc braces are ignored on both
+  sides (`{sec. Introduction}` = `sec. Introduction`). Built in iasp-mcp PR #33.
 - When `saved.locator` is absent on a quote from an unpaginated work, keep `locator: "absent"` as clean
   (no warning), matching current behavior.
 
