@@ -144,7 +144,9 @@ that cannot see `label_source` therefore cannot tell a printed page from a file 
 
 Phase 0 needs no new detection: `papers-mcp` already stores `files.label_source`; `corpus-mcp` derives it
 from what `printed-pages.ts` already decides (reflowable → `unpaginated`, `pdf` → `pdf`, `pinned` and
-`pin_pending` → `pinned` with the pin applied in memory per §5.2, `file_position` → `file`).
+`pin_pending` → `pinned` with the pin applied in memory per §5.2, `file_position` → `file`). In
+`corpus-mcp`'s `verifyPassage`, derive `label_source` from `books.label_source` or a lightweight
+`SELECT page_index, label` query — not `allPages()`, which reads full book text on every verify call.
 
 ### `GET /api/anchors/changes`
 
@@ -152,6 +154,11 @@ Each `anchor` object in the change feed carries `label_source` alongside `page_l
 and `section`. Whenever `pin_page_labels` changes a file's labels (including marking `unpaginated: true`
 or pinning real ranges onto a previously `file`/`unpaginated` PDF), the service updates its `anchors`
 rows and emits `reanchored` changes with the new `page_label`, `end_page_label`, and `label_source`.
+
+In `corpus-mcp`, `reanchorAnchors()` (`src/anchors.ts`) must also compare `page_label`, `end_page_label`,
+and `label_source` — not only `section` — when `book.sha256 === r.sha256` (matching `papers-mcp`'s
+`sameAnchor()` check). Otherwise Phase 0's first refresh will not emit `label_source` / `page_label: null`
+for existing unpinned anchors, and Phase 3's `inferred` / Tier 1 rollout will not propagate anchor changes.
 
 ---
 
@@ -352,14 +359,17 @@ pick the most specific useful locator:
      `chapter` form or the new `structuralLocator` result as matching, so pre-Schema-12 quotes stay
      adjustable.
 
-### 6.4 Flags and worklists: `unverified_page` and `unpaginated`
+### 6.4 Flags and worklists: `unverified_page`, `unpaginated`, and `page_disagrees`
 
-Add two distinct flags (and worklist queues in `QUEUES`):
+Add three distinct flags (and worklist queues in `QUEUES`):
 
 - **`unverified_page`**: set whenever a verified quote is saved from a PDF whose `label_source === "file"`,
   whether or not a `page_label` was supplied (a caller's page is not one the service has confirmed).
-  - `cite_quote` warns: *"This PDF's printed page numbering hasn't been verified; cited by
-    chapter/section (check a page with render_page and pin_page_labels, or mark it unpaginated)."*
+  - `cite_quote` warns:
+    - when `locator_kind === "page"`: *"This PDF's printed page numbering hasn't been verified; cited using
+      the supplied page (check with render_page and pin_page_labels, or mark it unpaginated)."*
+    - otherwise: *"This PDF's printed page numbering hasn't been verified; cited by chapter/section (check
+      a page with render_page and pin_page_labels, or mark it unpaginated)."*
   - For a quote with a `page` locator (the caller's page), clearing follows §6.5's caller-supplied rule.
   - Otherwise cleared automatically when `followAnchors` receives a `reanchored` change with a trusted
     `label_source` or `"unpaginated"`, or when a person edits the locator.
@@ -367,14 +377,19 @@ Add two distinct flags (and worklist queues in `QUEUES`):
   `label_source === "unpaginated"` *and* the source had no usable `section`.
   - **Does not** set `no_locator`, keeping the `no_locator` worklist focused on paper books whose pages
     can actually be looked up on the shelf.
+  - **Does not** downgrade quote `grade` from `"A"` to `"B"` (`src/edits.ts`, `src/import.ts`,
+    `src/parse.ts`); `unverified_page` and `page_disagrees` do downgrade to `"B"`.
   - `cite_quote` warns softly: *"This edition has no printed page numbers or chapter outline; cite the
     work without a page."*
 - **`page_disagrees`**: set when the caller's `page_label` was kept over a derived (`inferred` /
-  `zotero_pages`) label it disagreed with (§6.1). Cleared when a pin is followed (§6.5) or a person edits
-  the locator.
+  `zotero_pages`) label it disagreed with (§6.1), or when a caller-supplied page conflicts with an
+  authoritative `unpaginated` anchor change (§6.5). Cleared when a pin is followed (§6.5) or a person
+  edits the locator.
 
-New flags are added everywhere flags are enumerated: `QUEUES` (`src/queries.ts`), the `flag` enum on
-`search_quotes` (`src/mcp.ts`), the flag type in `src/parse.ts`, and the `worklist` description.
+New flags are wired through every flag touchpoint: `QUEUES` (`src/queries.ts`), `QUEUE_LABEL`
+(`src/web.ts`), the `flag` enum on `search_quotes` (`src/mcp.ts`), the flag type in `src/parse.ts`, the
+`worklist` description, `editQuote()` (`src/edits.ts`, clearing all three when a person edits the locator),
+and `extendQuote()` (`src/capture.ts`, clearing and recomputing them alongside `no_locator`).
 
 ### 6.5 Bidirectional `relabel()` and `quote-mcp locators`
 
@@ -398,16 +413,21 @@ apply. When a change arrives with an authoritative `label_source` (`pinned`, `pd
 - it disagrees → **leave the page alone**, keep the flag, and the quote appears in the flag's worklist
   queue with both pages, for a person to decide;
 - the change is `unpaginated` → the quote's page came from the caller, who says it's printed there; keep
-  it, clear `unverified_page`, and warn in `quote-mcp locators` output.
+  the page, replace `unverified_page` with `page_disagrees` (so it stays visible in the worklist for a
+  person to decide rather than losing its flag silently on an automated refresh), and report it in
+  `quote-mcp locators` output.
 
-**Backfill for quotes saved before Phase 0.** Phase 0's first refresh re-anchors every existing anchor with
-`label_source`, and today's `quote-mcp` stores the new anchor without relabelling (its `relabel()` skips a
-null `page_label`). So by Phase 1, a quote saved as `p. 41` from a `file` PDF no longer has an old anchor
-saying `"41"`. Phase 1 adds a `quote-mcp locators` pass (dry run unless applied) for these: a verified,
-unedited `page` quote whose current anchor has `label_source` `file` or `unpaginated`, and whose locator
-equals the anchor's file positions (`start_page + 1`, through `end_page + 1`), gets the structural locator
-and `unverified_page` (for `file`) or `unpaginated` (when `none`), with a history entry. A page that doesn't
-equal the file position (someone supplied it) is kept and gets `unverified_page`.
+**Backfill for quotes saved before Phase 0 (and `fillPageLocators` coordination).** Phase 0's first
+refresh re-anchors every existing anchor with `label_source`, and today's `quote-mcp` stores the new
+anchor without relabelling (its `relabel()` skips a null `page_label`). So by Phase 1, a quote saved as
+`p. 41` from a `file` PDF no longer has an old anchor saying `"41"`. Phase 1 adds a `quote-mcp locators`
+pass (dry run unless applied) for these: a verified, unedited `page` quote whose current anchor has
+`label_source` `file` or `unpaginated`, and whose locator equals the anchor's file positions
+(`start_page + 1`, through `end_page + 1`), gets the structural locator and `unverified_page` (for `file`)
+or `unpaginated` (when `none`), with a history entry. A page that doesn't equal the file position (someone
+supplied it) is kept and gets `unverified_page`. In the same pass, extend `fillPageLocators()` so it also
+promotes unedited `chapter`/`section`/`none` quotes whose current anchor now carries a trusted `page_label`,
+and skips `file`/`unpaginated` anchors instead of treating their null `page_label` as a missing page.
 
 Every transition writes a `locator` history entry naming the service and change sequence number. A
 locator edited by a person (`edited = 1` or differing from the previous anchor's derived locator) is
@@ -463,10 +483,11 @@ Each step is independently deployable and safe while other services are still on
 
 0. **Phase 0 — `label_source` on the wire (`corpus-mcp`, `papers-mcp`), no new detection:**
    - Send `label_source` on `/api/verify`, `anchor`, and `/api/anchors/changes`, derived from what each
-     service already decides (§3); store it on `anchors`.
+     service already decides (§3); store it on `anchors` and have `corpus-mcp`'s `reanchorAnchors()` emit
+     changes when `page_label`, `end_page_label`, or `label_source` changes on an unchanged `sha256`.
    - For a `file` source, send `page_label: null` and `locator: null` (§3).
    - Add `pin_page_labels(unpaginated: true)` (§5.2) and `corpus-mcp`'s in-memory `pin_pending` on verify.
-   - `corpus-mcp`'s `cite_passage` stops citing `file_page` as a page (§5.4).
+   - `corpus-mcp`'s and `papers-mcp`'s `cite_passage` stop citing `file_page` as a page (§5.4).
    - Safe with today's `quote-mcp`: it already treats `page_label: null` as "cite by chapter".
 1. **Phase 1 — `quote-mcp` (non-blocking saves + Schema 12), after Phase 0 is deployed:**
    - Make `checkPages()` warning-only per §6.1 (with the conservative fallback when `label_source` is
@@ -505,6 +526,8 @@ Each step is independently deployable and safe while other services are still on
 - **Caller-supplied pages after a pin:**
   - `p. 27` + `unverified_page`, then pinned so the passage prints `27` → flag cleared, page kept.
   - Same, pinned so it prints `28` → page kept, flag kept, listed in the worklist with both pages.
+  - Same, pinned `unpaginated: true` → page kept, `unverified_page` replaced by `page_disagrees` so it
+    stays in the worklist for review.
 - **Migration stability:** an existing `chap. Introduction` (`edited = 0`) is unchanged by
   `fillChapterLocators` after `structuralLocator` lands.
 - **Tier 1 gating:** with the switch off, a Calibre-produced PDF stays `file` (with the hint), and the
