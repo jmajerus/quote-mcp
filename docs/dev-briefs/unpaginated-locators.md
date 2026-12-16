@@ -89,8 +89,10 @@ Both `corpus-mcp` and `papers-mcp` adopt one `LabelSource` enum:
 | `"unpaginated"` | Source has no citable printed pages (native EPUB/MOBI, auto-detected converter PDF, or pinned `unpaginated: true`) | **No** |
 
 *(In `corpus-mcp`, `"file_position"` in `get_book_outline`'s `page_labels.source` is renamed to `"file"`
-for parity with `papers-mcp`, or kept as an alias in outline reports if desired; on `/api/verify` and
-`Anchor`, the wire value is always one of the six values above.)*
+for parity with `papers-mcp`; the old `pin_pending` / `pin_for_other_file` values move to
+`page_labels.pin.state` (`applied`, `pending`, `for_other_file`) — corpus-mcp PR #69. On `/api/verify` and
+`Anchor`, the wire value is always one of the six values above. While a pin is waiting for the refresh to
+clear it, `corpus-mcp` sends `"file"` with no labels, since the stored labels may still be the pin's.)*
 
 ### `POST /api/verify` response (both `corpus-mcp` and `papers-mcp`)
 
@@ -203,8 +205,8 @@ Shared by `corpus-mcp` and `papers-mcp`:
 ### 5.1 Schema
 
 - **`corpus-mcp` (`src/db.ts`, `src/data.ts`):**
-  - `books`: add `label_source TEXT` and `pdf_producer TEXT` (indexed/updated during refresh; reflowable
-    books get `label_source = 'unpaginated'`).
+  - `books`: add `label_source TEXT` (Phase 0; written by the refresh; reflowable books get
+    `'unpaginated'`) and `pdf_producer TEXT` (Phase 2, with the detection that uses it).
   - `page_label_pins`: add `unpaginated INTEGER NOT NULL DEFAULT 0`.
     - `unpaginated = 0, ranges = '[...]'`: pinned printed numbering.
     - `unpaginated = 1, ranges = '[]'`: pinned as unpaginated (every page's `label` becomes `NULL`,
