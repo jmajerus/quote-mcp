@@ -242,7 +242,7 @@ leaving `label_source = "file"` primarily for scans without folios and ambiguous
 
 ### 5.4 `cite_passage` and `get_book_outline` / `get_paper_outline`
 
-- **`cite_passage` (`corpus-mcp/src/tools.ts`):** stop falling back to `String(from)` when `first.label`
+- **`cite_passage` (`corpus-mcp/src/tools.ts`, and `papers-mcp/src/papers.ts` likewise):** stop falling back to `String(from)` when `first.label`
   is `null`. When `label_source` is `"unpaginated"` or `"file"` (or `first.label` is `null`), return
   `locator: null` (or a structural `{ label: "chapter" | "section", locator }` from `section`), include
   `label_source` in `position`, and add a clear warning.
@@ -400,6 +400,15 @@ apply. When a change arrives with an authoritative `label_source` (`pinned`, `pd
 - the change is `unpaginated` → the quote's page came from the caller, who says it's printed there; keep
   it, clear `unverified_page`, and warn in `quote-mcp locators` output.
 
+**Backfill for quotes saved before Phase 0.** Phase 0's first refresh re-anchors every existing anchor with
+`label_source`, and today's `quote-mcp` stores the new anchor without relabelling (its `relabel()` skips a
+null `page_label`). So by Phase 1, a quote saved as `p. 41` from a `file` PDF no longer has an old anchor
+saying `"41"`. Phase 1 adds a `quote-mcp locators` pass (dry run unless applied) for these: a verified,
+unedited `page` quote whose current anchor has `label_source` `file` or `unpaginated`, and whose locator
+equals the anchor's file positions (`start_page + 1`, through `end_page + 1`), gets the structural locator
+and `unverified_page` (for `file`) or `unpaginated` (when `none`), with a history entry. A page that doesn't
+equal the file position (someone supplied it) is kept and gets `unverified_page`.
+
 Every transition writes a `locator` history entry naming the service and change sequence number. A
 locator edited by a person (`edited = 1` or differing from the previous anchor's derived locator) is
 never overwritten; `quote-mcp locators` lists it as left alone.
@@ -533,7 +542,7 @@ branch, and PR.
 
 | Phase | Repo | Sections | Depends on |
 |---|---|---|---|
-| 0 | `papers-mcp` | §3, §5.1 (`label_source` on `anchors`, `"unpaginated"` value, `label_pins.unpaginated`), §5.2 | — |
+| 0 | `papers-mcp` | §3, §5.1 (`label_source` on `anchors`, `"unpaginated"` value, `label_pins.unpaginated`), §5.2, §5.4 `cite_passage` | — |
 | 0 | `corpus-mcp` | §3, §5.1, §5.2 (including in-memory `pin_pending`), §5.4 `cite_passage` | — |
 | 1 | `quote-mcp` | §6 | Phase 0 deployed in both services |
 | 2 | `corpus-mcp` (`packages/pdf-text`) | §4, pdf-text release | Phase 0 in `corpus-mcp` |
