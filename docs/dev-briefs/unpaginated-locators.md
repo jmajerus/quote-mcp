@@ -429,6 +429,11 @@ supplied it) is kept and gets `unverified_page`. In the same pass, extend `fillP
 promotes unedited `chapter`/`section`/`none` quotes whose current anchor now carries a trusted `page_label`,
 and skips `file`/`unpaginated` anchors instead of treating their null `page_label` as a missing page.
 
+The backfill **skips a quote with a pending locator proposal** (`propose_quote_fix`): a person is already
+deciding its page, and a structural locator would make the proposal stale. It lists such quotes as left
+for review. (First live case, papers-mcp Phase 0 deploy 2026-12-16: quotes 916 and 917 on
+`benjamin2004doer`, `p. 3`/`p. 4` from file positions, each with a pending proposal for the printed page.)
+
 Every transition writes a `locator` history entry naming the service and change sequence number. A
 locator edited by a person (`edited = 1` or differing from the previous anchor's derived locator) is
 never overwritten; `quote-mcp locators` lists it as left alone.
@@ -556,6 +561,16 @@ Each step is independently deployable and safe while other services are still on
     recognizes `para.` / `pt.`.
 
 ---
+
+## 9a. Known gap: two-up PDFs
+
+A PDF scanned two printed pages per sheet (one file page carries pp. 9–10) can't be described by
+`pin_page_labels`: its ranges give one label per file page. Such a PDF stays `file` (or is pinned
+`unpaginated`), and its quotes' printed pages come from a person or agent (a `page_label` given to
+`add_quote`, or an accepted `propose_quote_fix`), kept under §6.1's `file` row and §6.5's caller-supplied
+rule. A pin form for it (a file page carrying two labels, e.g. `{ file_page, page_label, per_sheet: 2 }`) is
+out of scope here; raise it if two-up PDFs turn out to be common (papers-mcp reported 13 of 41 PDFs with
+file-position labels; how many are two-up is not known).
 
 ## 10. Who builds what
 
