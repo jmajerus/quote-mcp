@@ -600,6 +600,10 @@ The dry run (corpus-mcp PR #70, read-only against the live index, all 570 `file`
    2 of 3). Below the bar the PDF stays `file`, with the inferred numbering offered as a suggested pin in the
    outline. Cases that prompted it: main:51 / main:686 (*Democracy and Fake News*, 2 of 3 folios),
    main:163 (1 of 11 folios, 61 of 96 contents). A pdf-text release carries it.
+   As built (pdf-text 1.3.0 `INFERRED_BAR` / `meetsInferredBar`, corpus-mcp PR #71), either suffices:
+   *folios* — at least 5 agree and most checked agree (a PDF under 5 pages needs every page's folio);
+   *contents* — at least 3 entries agree, most checked agree, the agreeing headings span at least half the
+   file, and the folios aren't mostly against them.
 3. **Decide at extraction, with margins**, store the decision (`label_source` and labels), and run a one-off
    backfill over existing `file` PDFs, throttled as the dry run was. Margins text is not stored.
 4. **quote-mcp** clears `unverified_page` when a `file` anchor becomes `unpaginated` with the same place
