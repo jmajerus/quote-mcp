@@ -211,7 +211,9 @@ export function applyFields(db: DB, q: Record<string, unknown>, c: Fields & { co
     flags = flags.filter((f) => f !== "chapter_author");
   }
   if (c.comment !== undefined) db.prepare("UPDATE quotes SET comment = ? WHERE id = ?").run(c.comment, id);
-  db.prepare("UPDATE quotes SET flags = ?, edited = 1, updated_at = ?, updated_by = ? WHERE id = ?").run(JSON.stringify(flags), stamp, editor, id);
+  // The grade follows the flags left: a page warning a person settled no longer holds a quote at B.
+  db.prepare("UPDATE quotes SET flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END, edited = 1, updated_at = ?, updated_by = ? WHERE id = ?")
+    .run(JSON.stringify(flags), gradeOfFlags(flags), stamp, editor, id);
   if (c.text !== undefined) settleOcr(db, id);
   refreshFts(db, id);
   refreshSentences(db);

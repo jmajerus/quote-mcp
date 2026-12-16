@@ -379,6 +379,16 @@ describe("unpaginated locators in notes", () => {
     expect(readLocator("“Words.” (para. 12, Doe, Jane)")).toMatchObject({ locator: { kind: "paragraph", value: "12" }, chapterAuthor: "Doe, Jane" });
     expect(readLocator("“Words.” (chapter iv)").locator).toMatchObject({ kind: "chapter", value: "IV" });
     expect(readLocator("“Words.” (chapter on trust)").locator).toBeUndefined();
+    expect(readLocator("“Words.” (chili)").locator).toBeUndefined();
+    expect(readLocator("“Words.” (section 7.2)").locator).toMatchObject({ kind: "section", value: "7.2" });
     expect(readLocator("“Words.” (p. 63)").locator).toMatchObject({ kind: "page", value: "63" });
+  });
+});
+
+describe("several passages with unpaginated locators", () => {
+  it("flags a note whose first passage ends in a chapter locator, as it does for a page", () => {
+    const note = parseNote('<p>“First passage.” (chapter IV) “Second passage.” (chapter V)</p>');
+    const page = parseNote('<p>“First passage.” (p. 4) “Second passage.” (p. 5)</p>');
+    expect(note.grade).toBe(page.grade);
   });
 });

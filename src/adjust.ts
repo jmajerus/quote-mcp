@@ -3,6 +3,7 @@ import { type CorpusClient, MAX_QUOTE, PLACE_FLAGS, addsMarks, anchorBook, ancho
 import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { applyFields } from "./edits.js";
+import { gradeOfFlags } from "./parse.js";
 import { type PapersClient, isPaperAnchor } from "./papers.js";
 import { chapterLocator, currentAnchor, getQuote, locatorText } from "./queries.js";
 import { lettersOf } from "./text.js";
@@ -126,7 +127,8 @@ export async function adjustQuote(db: DB, args: AdjustArgs, o: AdjustOptions): P
     // A place that follows the anchor takes the flags the new place sets (unverified_page, unpaginated, …).
     if (locator !== place) {
       const now_ = JSON.parse(rowOf(db, id)!.flags) as string[];
-      db.prepare("UPDATE quotes SET flags = ? WHERE id = ?").run(JSON.stringify([...new Set([...now_.filter((f) => !PLACE_FLAGS.includes(f)), ...placeFlags(plan)])]), id);
+      const flags = [...new Set([...now_.filter((f) => !PLACE_FLAGS.includes(f)), ...placeFlags(plan)])];
+      db.prepare("UPDATE quotes SET flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END WHERE id = ?").run(JSON.stringify(flags), gradeOfFlags(flags), id);
     }
     db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'adjusted', ?, ?, ?, ?)")
       .run(id, stamp, cur.text, plan.text, o.actor, `Its ends moved in the Reader, ${checkedHow(plan)}${locator !== place ? `; ${place ?? "no page"} is now ${locator ?? "no page"}` : ""}`);

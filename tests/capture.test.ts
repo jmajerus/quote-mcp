@@ -1375,6 +1375,23 @@ describe("unpaginated sources and non-blocking locators (docs/dev-briefs/unpagin
     expect(citeQuote(db, saved(r).id).warnings.join(" ")).toMatch(/no printed page numbers or chapter outline/);
   });
 
+  it("uses the source's place over a locator given for a verified passage, and says so", async () => {
+    source("unpaginated", null, "7 Watching › 7.2 The Glass Office");
+    const r = await addQuote(db, { work: "main:7", text: TEXT, locator: "sec. 2" }, options());
+    expect(r).toMatchObject({ saved: true, quote: { locator: "sec. 7.2" } });
+    expect(warned(r)).toMatch(/The source places this passage at sec\. 7\.2, not sec\. 2; saved as sec\. 7\.2/);
+    const same = await addQuote(db, { work: "main:7", text: "a story we tell", locator: "sec. 7.2" }, options());
+    expect(warned(same)).not.toMatch(/places this passage/);
+  });
+
+  it("brings the grade back to A when a person settles a page warning", async () => {
+    source("file", null);
+    const id = saved(await addQuote(db, { work: "main:7", text: TEXT, page_label: "27" }, options())).id;
+    expect(row(id).grade).toBe("B");
+    editQuote(db, { id, locator: "p. 28" }, "jo@example.org");
+    expect(row(id)).toMatchObject({ grade: "A", flags: "[]" });
+  });
+
   it("saves a transcribed quote's chapter, section, or paragraph as given", async () => {
     const work = (db.prepare("SELECT id FROM works LIMIT 1").pluck().get() as number);
     const key = `quote:${work}`;

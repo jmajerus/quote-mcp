@@ -823,7 +823,15 @@ function placeOf(pages: Pages, v: Extract<Verified, { match: true }>, files: { s
     const s = structuralPlace(v.section);
     return { ...s, located: s.value ? `${s.kind === "chapter" ? "chap." : "sec."} ${s.value}` : "the work, without a page" };
   };
-  const done = (p: Pick<Place, "kind" | "value">): Place => ({ kind: p.kind, value: p.value, warnings, flags });
+  const done = (p: Pick<Place, "kind" | "value">): Place => {
+    // A chapter, section, or paragraph given for a verified passage is only a claim: the source's place is used.
+    const claimed = pages.locator ? parseLocator(pages.locator) : null;
+    if (claimed && claimed.kind !== "page" && !(claimed.kind === p.kind && claimed.value === p.value)) {
+      const used = locatorText(p.kind, p.value) ?? "the work, without a page";
+      warnings.push(`The source places this passage at ${used}, not ${pages.locator}; saved as ${used}.`);
+    }
+    return { kind: p.kind, value: p.value, warnings, flags };
+  };
 
   if (label_source === "unpaginated" || (label_source === null && v.page_label === null)) {
     const s = structural();

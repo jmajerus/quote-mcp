@@ -27,10 +27,11 @@ export type Flag =
   | "unverified_page" | "page_disagrees" | "unpaginated";
 
 /**
- * Flags that leave a quote grade A: no_locator (a paper book's page to look up) and unpaginated (an edition with no
- * printed pages to cite). Any other flag makes it B. docs/dev-briefs/unpaginated-locators.md §6.4.
+ * Flags that leave a quote grade A: no_locator (a paper book's page to look up), unpaginated (an edition with no
+ * printed pages to cite), and anchor_missing (an anchor waiting to be posted, which the next import does). Any
+ * other flag makes it B. docs/dev-briefs/unpaginated-locators.md §6.4.
  */
-export const GRADE_A_FLAGS: readonly string[] = ["no_locator", "unpaginated"];
+export const GRADE_A_FLAGS: readonly string[] = ["no_locator", "unpaginated", "anchor_missing"];
 export const gradeOfFlags = (flags: readonly string[]): "A" | "B" => (flags.some((f) => !GRADE_A_FLAGS.includes(f)) ? "B" : "A");
 
 export interface Locator {
@@ -71,20 +72,22 @@ const OPEN = new Set(['"', "“"]);
 const CLOSE = new Set(['"', "”"]);
 const PAGE = String.raw`[ivxlcdm]+|\d+`;
 /** A numbered place in an unpaginated edition: chap. 3, chapter IV, sec. 7.2, section 2, para. 12. Titles aren't read: "(chapter on X)" is prose. */
-const PLACE = String.raw`(chap(?:ter)?|ch|sec(?:tion)?|para(?:graph)?)\.?\s*(\d+(?:\.\d+)*|[ivxlc]+)`;
+const PLACE = String.raw`(chap(?:ter)?|ch|sec(?:tion)?|para(?:graph)?)(?:\.\s*|\s+)(\d+(?:\.\d+)*|[ivxlc]+)(?![\w.]*\w)`;
+/** PLACE without its groups, for the patterns that only spot a locator. */
+const ANY_PLACE = PLACE.replace(/\((?!\?)/g, "(?:");
 /** A trailing locator: (p. 63), (p 169), (pp. 63-64), (Kindle loc. 208-210), (chap. 3), (sec. 7.2), (para. 12), optionally ", chapter author". */
 const LOCATOR = new RegExp(
   String.raw`\(\s*(?:(?:pp?[.,]?|pages?)\s*((?:${PAGE})(?:\s*[-–—]\s*(?:${PAGE}))?)|kindle\s+loc(?:ation)?s?\.?\s*(\d+(?:\s*[-–—]\s*\d+)?)|${PLACE})\s*(?:[,;]\s*([^()]+?))?\s*\)\s*$`,
   "i",
 );
 /** Any locator anywhere, for spotting a note that holds several quotes. */
-const ANY_LOCATOR = new RegExp(String.raw`\(\s*(?:pp?[.,]?\s*(?:${PAGE})|kindle\s+loc|(?:chap|sec|para)\.\s*\d)`, "gi");
+const ANY_LOCATOR = new RegExp(String.raw`\(\s*(?:pp?[.,]?\s*(?:${PAGE})|kindle\s+loc|${ANY_PLACE}\s*[),;])`, "gi");
 /** A locator typed inside the closing mark at a line's end, (p. 24)", or with no parentheses after it, " p. 222. */
 const PAGES = String.raw`(?:${PAGE})(?:\s*[-–—]\s*(?:${PAGE}))?`;
 const INSIDE_MARK = new RegExp(String.raw`[ \t]*(\([ \t]*(?:pp?[.,]?|pages?)[ \t]*${PAGES}[ \t]*\))[ \t]*(["”])[ \t]*$`, "gim");
 const BARE_PAGE = new RegExp(String.raw`(["”])[ \t]+(pp?\.[ \t]*${PAGES})[ \t]*$`, "gim");
 /** Every form of page reference, as metadata beside a quote's words: in parentheses anywhere, or bare after a closing mark at a line's end. */
-export const PAGE_REFERENCE = new RegExp(String.raw`\(\s*(?:pp?[.,]?|pages?)\s*${PAGES}[^()]*\)|\(\s*kindle\s+loc[^()]*\)|\(\s*(?:chap|sec|para)\.\s*\d[^()]*\)|(?<=["”][ \t]+)pp?\.[ \t]*${PAGES}[ \t]*$`, "gim");
+export const PAGE_REFERENCE = new RegExp(String.raw`\(\s*(?:pp?[.,]?|pages?)\s*${PAGES}[^()]*\)|\(\s*kindle\s+loc[^()]*\)|\(\s*${ANY_PLACE}\s*(?:[,;][^()]*)?\)|(?<=["”][ \t]+)pp?\.[ \t]*${PAGES}[ \t]*$`, "gim");
 /** The page that ends a quote: after its closing mark and any emphasis or footnote closing there, or standing in for the mark. */
 const QUOTE_END = new RegExp(String.raw`(["”])?(\*+|\.?\[\/fn\])?\s*(${LOCATOR.source.replace(String.raw`\s*$`, "")})`, "gi");
 const CATALOG = [
