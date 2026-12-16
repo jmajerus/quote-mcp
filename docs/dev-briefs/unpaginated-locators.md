@@ -193,6 +193,20 @@ Shared by `corpus-mcp` and `papers-mcp`:
    - Version: `papers-mcp` takes `@jmajerus/pdf-text` from a release tarball (`pdf-text-v1.1.0`), and
      `corpus-mcp` from its workspace package (`1.0.0`). This work needs a new pdf-text release before
      `papers-mcp` can adopt it.
+   - **Adjusted while building (corpus-mcp, 2026-12-16):**
+     - *Margins.* corpus-mcp's index stores page text without running heads and folios, so inference
+       from the index misses running-head folios. Detection, and the dry run, re-read the PDF with
+       margins (`margins: true`); Phase 3 decides at extraction, with a one-off backfill.
+     - *Producer and Creator.* wkhtmltopdf and older calibre name the converter only in `Creator`
+       (`Producer` is "Qt 4.8.x"), so the index keeps both (`pdf_producer`, `pdf_creator`; NULL = not read
+       yet, '' = the PDF has none), backfilled by the refresh under a time budget.
+     - *Three producer classes.* Converter → Tier 1. Ambiguous or missing/blank → Tier 2 hint. Anything
+       else (Acrobat, InDesign, ABBYY, Word, …) → no hint: a scan whose folios weren't found shouldn't be
+       told to pin unpaginated.
+     - *Skia/PDF* is also Google Docs' export and Android's print output; it stays a converter, and the
+       dry run groups by matched pattern and full producer string so they can be told apart.
+     - *Dry run* separates `inferred` at offset 0 (only the source changes; labels stay) from offset ≠ 0
+       (labels shift).
 3. **Shared `decideBookLabels` / `decideLabels` helper:**
    - Unifies `papers-mcp/src/labels.ts` and `corpus-mcp/src/printed-pages.ts` around one priority order:
      `pinned` (either `ranges` or `unpaginated`) → `pdf` → `inferred` → `zotero_pages` (papers only) →
@@ -206,7 +220,7 @@ Shared by `corpus-mcp` and `papers-mcp`:
 
 - **`corpus-mcp` (`src/db.ts`, `src/data.ts`):**
   - `books`: add `label_source TEXT` (Phase 0; written by the refresh; reflowable books get
-    `'unpaginated'`) and `pdf_producer TEXT` (Phase 2, with the detection that uses it).
+    `'unpaginated'`), and `pdf_producer TEXT` and `pdf_creator TEXT` (Phase 2, with the detection that uses them).
   - `page_label_pins`: add `unpaginated INTEGER NOT NULL DEFAULT 0`.
     - `unpaginated = 0, ranges = '[...]'`: pinned printed numbering.
     - `unpaginated = 1, ranges = '[]'`: pinned as unpaginated (every page's `label` becomes `NULL`,
