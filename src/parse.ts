@@ -23,10 +23,19 @@ export type QuoteForm = "span" | "escaped-span" | "blockquote" | "typed";
 export type Grade = "A" | "B" | "C";
 export type Flag =
   | "no_locator" | "kindle_locator" | "chapter_author" | "unbalanced_quotes" | "list_quote"
-  | "title_tag_only" | "compound_tag" | "commentary_mixed" | "long" | "ocr_suspect" | "lead_in" | "no_marks" | "passage_gone";
+  | "title_tag_only" | "compound_tag" | "commentary_mixed" | "long" | "ocr_suspect" | "lead_in" | "no_marks" | "passage_gone"
+  | "unverified_page" | "page_disagrees" | "unpaginated";
+
+/**
+ * Flags that leave a quote grade A: no_locator (a paper book's page to look up), unpaginated (an edition with no
+ * printed pages to cite), and anchor_missing (an anchor waiting to be posted, which the next import does). Any
+ * other flag makes it B. docs/dev-briefs/unpaginated-locators.md §6.4.
+ */
+export const GRADE_A_FLAGS: readonly string[] = ["no_locator", "unpaginated", "anchor_missing"];
+export const gradeOfFlags = (flags: readonly string[]): "A" | "B" => (flags.some((f) => !GRADE_A_FLAGS.includes(f)) ? "B" : "A");
 
 export interface Locator {
-  kind: "page" | "kindle";
+  kind: "page" | "kindle" | "chapter" | "section" | "paragraph";
   /** Normalized: "63", "63–64", "xii", "208–210". */
   value: string;
   /** As written, parentheses included. */
@@ -62,19 +71,23 @@ export const LONG_QUOTE = 2000;
 const OPEN = new Set(['"', "“"]);
 const CLOSE = new Set(['"', "”"]);
 const PAGE = String.raw`[ivxlcdm]+|\d+`;
-/** A trailing locator: (p. 63), (p 169), (pp. 63-64), (Kindle loc. 208-210), optionally ", chapter author". */
+/** A numbered place in an unpaginated edition: chap. 3, chapter IV, sec. 7.2, section 2, para. 12. Titles aren't read: "(chapter on X)" is prose. */
+const PLACE = String.raw`(chap(?:ter)?|ch|sec(?:tion)?|para(?:graph)?)(?:\.\s*|\s+)(\d+(?:\.\d+)*|[ivxlc]+)(?![\w.]*\w)`;
+/** PLACE without its groups, for the patterns that only spot a locator. */
+const ANY_PLACE = PLACE.replace(/\((?!\?)/g, "(?:");
+/** A trailing locator: (p. 63), (p 169), (pp. 63-64), (Kindle loc. 208-210), (chap. 3), (sec. 7.2), (para. 12), optionally ", chapter author". */
 const LOCATOR = new RegExp(
-  String.raw`\(\s*(?:(?:pp?[.,]?|pages?)\s*((?:${PAGE})(?:\s*[-–—]\s*(?:${PAGE}))?)|kindle\s+loc(?:ation)?s?\.?\s*(\d+(?:\s*[-–—]\s*\d+)?))\s*(?:[,;]\s*([^()]+?))?\s*\)\s*$`,
+  String.raw`\(\s*(?:(?:pp?[.,]?|pages?)\s*((?:${PAGE})(?:\s*[-–—]\s*(?:${PAGE}))?)|kindle\s+loc(?:ation)?s?\.?\s*(\d+(?:\s*[-–—]\s*\d+)?)|${PLACE})\s*(?:[,;]\s*([^()]+?))?\s*\)\s*$`,
   "i",
 );
 /** Any locator anywhere, for spotting a note that holds several quotes. */
-const ANY_LOCATOR = new RegExp(String.raw`\(\s*(?:pp?[.,]?\s*(?:${PAGE})|kindle\s+loc)`, "gi");
+const ANY_LOCATOR = new RegExp(String.raw`\(\s*(?:pp?[.,]?\s*(?:${PAGE})|kindle\s+loc|${ANY_PLACE}\s*[),;])`, "gi");
 /** A locator typed inside the closing mark at a line's end, (p. 24)", or with no parentheses after it, " p. 222. */
 const PAGES = String.raw`(?:${PAGE})(?:\s*[-–—]\s*(?:${PAGE}))?`;
 const INSIDE_MARK = new RegExp(String.raw`[ \t]*(\([ \t]*(?:pp?[.,]?|pages?)[ \t]*${PAGES}[ \t]*\))[ \t]*(["”])[ \t]*$`, "gim");
 const BARE_PAGE = new RegExp(String.raw`(["”])[ \t]+(pp?\.[ \t]*${PAGES})[ \t]*$`, "gim");
 /** Every form of page reference, as metadata beside a quote's words: in parentheses anywhere, or bare after a closing mark at a line's end. */
-export const PAGE_REFERENCE = new RegExp(String.raw`\(\s*(?:pp?[.,]?|pages?)\s*${PAGES}[^()]*\)|\(\s*kindle\s+loc[^()]*\)|(?<=["”][ \t]+)pp?\.[ \t]*${PAGES}[ \t]*$`, "gim");
+export const PAGE_REFERENCE = new RegExp(String.raw`\(\s*(?:pp?[.,]?|pages?)\s*${PAGES}[^()]*\)|\(\s*kindle\s+loc[^()]*\)|\(\s*${ANY_PLACE}\s*(?:[,;][^()]*)?\)|(?<=["”][ \t]+)pp?\.[ \t]*${PAGES}[ \t]*$`, "gim");
 /** The page that ends a quote: after its closing mark and any emphasis or footnote closing there, or standing in for the mark. */
 const QUOTE_END = new RegExp(String.raw`(["”])?(\*+|\.?\[\/fn\])?\s*(${LOCATOR.source.replace(String.raw`\s*$`, "")})`, "gi");
 const CATALOG = [
@@ -157,10 +170,11 @@ export function readLocator(text: string): { body: string; locator?: Locator; ch
   const m = LOCATOR.exec(text);
   if (!m) return { body: text };
   const dash = (v: string) => v.replace(/\s*[-–—]\s*/, "–");
-  const locator: Locator = m[1]
-    ? { kind: "page", value: dash(m[1]), raw: m[0].trim() }
-    : { kind: "kindle", value: dash(m[2]), raw: m[0].trim() };
-  return { body: text.slice(0, m.index).trimEnd(), locator, chapterAuthor: m[3]?.trim() || undefined };
+  const place = (word: string): Locator["kind"] => (/^c/i.test(word) ? "chapter" : /^s/i.test(word) ? "section" : "paragraph");
+  const locator: Locator = m[1] ? { kind: "page", value: dash(m[1]), raw: m[0].trim() }
+    : m[2] ? { kind: "kindle", value: dash(m[2]), raw: m[0].trim() }
+    : { kind: place(m[3]), value: /^[ivxlc]+$/i.test(m[4]) ? m[4].toUpperCase() : m[4], raw: m[0].trim() };
+  return { body: text.slice(0, m.index).trimEnd(), locator, chapterAuthor: m[5]?.trim() || undefined };
 }
 
 /**
@@ -391,5 +405,5 @@ function decodeEscapedSpans(html: string): string {
 /** A: clean, apart from a missing locator. B: extracted, with flags. C: needs a person to split it. */
 export function gradeOf(note: ParsedNote): Grade {
   if (note.problems.length) return "C";
-  return note.flags.some((f) => f !== "no_locator") ? "B" : "A";
+  return gradeOfFlags(note.flags);
 }

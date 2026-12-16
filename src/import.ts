@@ -4,7 +4,7 @@ import { citekeysIn } from "./public.js";
 import { type Suspect, addKnownWords, dropCommonUnknowns, suspectTokens } from "./ocr.js";
 import { conceptLabels } from "./queries.js";
 import { readMargin } from "./margin.js";
-import { type ParsedNote, noteText, parseNote, readLocator } from "./parse.js";
+import { type ParsedNote, gradeOfFlags, noteText, parseNote, readLocator } from "./parse.js";
 import { fullTitle, normalizedTitle, quoteKey, shareAuthor, slugify, yearOf } from "./text.js";
 import type { ApiItem } from "./zotero.js";
 import { stamp as provenanceStamp } from "./provenance.js";
@@ -381,7 +381,7 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
       const found = kept.get(String(q.id)) ?? [];
       const flags = (JSON.parse(q.flags) as string[]).filter((f) => f !== "ocr_suspect");
       if (found.length) flags.push("ocr_suspect");
-      const grade = q.status === "unparsed" ? "C" : flags.some((f) => f !== "no_locator") ? "B" : "A";
+      const grade = q.status === "unparsed" ? "C" : gradeOfFlags(flags);
       setOcr.run(JSON.stringify(found), JSON.stringify(flags), grade, q.id);
       if (found.length) stats.ocrSuspects++;
     }

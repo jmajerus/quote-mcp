@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { type CorpusClient, MAX_QUOTE, addsMarks, anchorBook, checkedHow, commentOf, keepCalibreBook, originRaw, pageSpan, planQuote, postAnchor, sameWords, sourceOf } from "./capture.js";
+import { type CorpusClient, MAX_QUOTE, PLACE_FLAGS, addsMarks, anchorBook, anchorLocator, checkedHow, commentOf, keepCalibreBook, originRaw, placeFlags, planQuote, postAnchor, sameWords, sourceOf } from "./capture.js";
 import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { applyFields } from "./edits.js";
+import { gradeOfFlags } from "./parse.js";
 import { type PapersClient, isPaperAnchor } from "./papers.js";
 import { chapterLocator, currentAnchor, getQuote, locatorText } from "./queries.js";
 import { lettersOf } from "./text.js";
@@ -123,6 +124,12 @@ export async function adjustQuote(db: DB, args: AdjustArgs, o: AdjustOptions): P
     const own = /^Section: [^\n]*(?:\n\n)?([\s\S]*)$/.exec(cur.comment ?? "");
     const comment = own ? commentOf(plan, own[1]) : cur.comment;
     applyFields(db, rowOf(db, id)!, { text: plan.text, ...(locator !== place ? { locator } : {}), ...(comment !== cur.comment ? { comment } : {}) }, o.actor, stamp);
+    // A place that follows the anchor takes the flags the new place sets (unverified_page, unpaginated, …).
+    if (locator !== place) {
+      const now_ = JSON.parse(rowOf(db, id)!.flags) as string[];
+      const flags = [...new Set([...now_.filter((f) => !PLACE_FLAGS.includes(f)), ...placeFlags(plan)])];
+      db.prepare("UPDATE quotes SET flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END WHERE id = ?").run(JSON.stringify(flags), gradeOfFlags(flags), id);
+    }
     db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'adjusted', ?, ?, ?, ?)")
       .run(id, stamp, cur.text, plan.text, o.actor, `Its ends moved in the Reader, ${checkedHow(plan)}${locator !== place ? `; ${place ?? "no page"} is now ${locator ?? "no page"}` : ""}`);
   })();
@@ -133,9 +140,12 @@ export async function adjustQuote(db: DB, args: AdjustArgs, o: AdjustOptions): P
   return { saved: true, adjusted: id, anchored, warnings, ...sourceOf(db, id), quote: getQuote(db, id) };
 }
 
-/** Whether the quote's page or chapter is the one its anchor gives, rather than one a person set. */
+/**
+ * Whether the quote's place is the one its anchor gives, rather than one a person set: its printed page, or its
+ * chapter or section (src/capture.ts anchorLocator), or a chapter as quote-mcp gave it before section locators.
+ */
 function followsAnchor(q: Row, anchor: Record<string, unknown>): boolean {
-  if (q.locator_kind === "chapter") return q.locator === chapterLocator(anchor.section as string | null | undefined);
-  const { page_label: label, end_page_label: end } = anchor as { page_label?: string | null; end_page_label?: string | null };
-  return q.locator_kind === "page" && Boolean(label) && q.locator?.replace(/-/g, "–") === pageSpan(label!, end);
+  if (q.locator_kind === "chapter" && q.locator === chapterLocator(anchor.section as string | null | undefined)) return true;
+  const given = anchorLocator(anchor);
+  return given.value !== null && q.locator_kind === given.kind && q.locator?.replace(/-/g, "–") === given.value.replace(/-/g, "–");
 }

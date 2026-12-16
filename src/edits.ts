@@ -3,7 +3,8 @@ import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { type Suspect, addKnownWords, dictionaryForm, loadDictionary, suspectTokens } from "./ocr.js";
 import { withoutEmphasis } from "./public.js";
-import { type ProposalFields as Fields, conceptLabels, currentAnchor, getQuote, locatorText, proposal } from "./queries.js";
+import { type ProposalFields as Fields, conceptLabels, currentAnchor, getQuote, locatorText, parseLocator, proposal } from "./queries.js";
+import { gradeOfFlags } from "./parse.js";
 import { isPaperAnchor } from "./papers.js";
 import { quoteKey } from "./text.js";
 import { refreshSentences } from "./selection.js";
@@ -136,17 +137,6 @@ export interface ProposeArgs {
   chapter_author?: string | null; rationale: string; evidence?: string;
 }
 
-/** A locator as given ("p. 211", "211-212", "Kindle loc. 208", "chap. 7.2") as the store keeps it: its kind and value. */
-function parseLocator(locator: string | null): { kind: string; value: string | null } {
-  const l = locator?.trim() || "";
-  if (!l) return { kind: "none", value: null };
-  const kindle = /^kindle(?:\s+loc(?:ation)?\.?)?\s*(.+)$/i.exec(l);
-  if (kindle) return { kind: "kindle", value: kindle[1].trim() };
-  // An EPUB's chapter: "chap. 7.2", "chapter 3", "ch. Introduction".
-  const chapter = /^(?:chap(?:ter)?|ch)\.?\s+(.+)$/i.exec(l);
-  if (chapter) return { kind: "chapter", value: chapter[1].trim() };
-  return { kind: "page", value: l.replace(/^pp?\.\s*/i, "") };
-}
 
 const fieldsOf = (q: Record<string, unknown>): Required<Fields> => ({
   text: q.text as string, locator: locatorText(q.locator_kind as string, q.locator as string | null), chapter_author: (q.chapter_author as string | null) ?? null,
@@ -200,7 +190,8 @@ export function proposeFix(db: DB, args: ProposeArgs, actor: string) {
 
 /**
  * Writes a person's change to a quote's text, locator, chapter author, or comment, marking it edited (re-imports
- * leave it alone). The flags the parser sets for these follow: no_locator and kindle_locator the new locator, and
+ * leave it alone). The flags the parser sets for these follow: no_locator and kindle_locator the new locator (which
+ * also settles unverified_page, page_disagrees, and unpaginated: a person has chosen the place), and
  * chapter_author, which asks a person to check the chapter author, is settled by a person setting it. A new text
  * is checked for suspect words again, so a corrected misspelling drops ocr_suspect.
  */
@@ -211,7 +202,7 @@ export function applyFields(db: DB, q: Record<string, unknown>, c: Fields & { co
   if (c.locator !== undefined) {
     const l = parseLocator(c.locator);
     db.prepare("UPDATE quotes SET locator_kind = ?, locator = ? WHERE id = ?").run(l.kind, l.value, id);
-    flags = flags.filter((f) => f !== "no_locator" && f !== "kindle_locator");
+    flags = flags.filter((f) => !["no_locator", "kindle_locator", "unverified_page", "page_disagrees", "unpaginated"].includes(f));
     if (!l.value) flags.push("no_locator");
     else if (l.kind === "kindle") flags.push("kindle_locator");
   }
@@ -220,7 +211,9 @@ export function applyFields(db: DB, q: Record<string, unknown>, c: Fields & { co
     flags = flags.filter((f) => f !== "chapter_author");
   }
   if (c.comment !== undefined) db.prepare("UPDATE quotes SET comment = ? WHERE id = ?").run(c.comment, id);
-  db.prepare("UPDATE quotes SET flags = ?, edited = 1, updated_at = ?, updated_by = ? WHERE id = ?").run(JSON.stringify(flags), stamp, editor, id);
+  // The grade follows the flags left: a page warning a person settled no longer holds a quote at B.
+  db.prepare("UPDATE quotes SET flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END, edited = 1, updated_at = ?, updated_by = ? WHERE id = ?")
+    .run(JSON.stringify(flags), gradeOfFlags(flags), stamp, editor, id);
   if (c.text !== undefined) settleOcr(db, id);
   refreshFts(db, id);
   refreshSentences(db);
@@ -266,7 +259,7 @@ function settleOcr(db: DB, id: number): void {
   let flags = (JSON.parse(q.flags) as string[]).filter((f) => f !== "ocr_suspect");
   if (found.length) flags.push("ocr_suspect");
   if (JSON.stringify(found) === q.suspects && JSON.stringify(flags) === q.flags) return;
-  const grade = q.status === "unparsed" ? "C" : flags.some((f) => f !== "no_locator") ? "B" : "A";
+  const grade = q.status === "unparsed" ? "C" : gradeOfFlags(flags);
   db.prepare("UPDATE quotes SET suspects = ?, flags = ?, grade = ? WHERE id = ?").run(JSON.stringify(found), JSON.stringify(flags), grade, id);
 }
 

@@ -365,7 +365,7 @@ describe("schema", () => {
       for (const name of v6.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").pluck().all()) v6.exec(`DROP TRIGGER ${name as string}`);
       v6.pragma("foreign_keys = OFF");
       v6.pragma("legacy_alter_table = ON");
-      const sql = (v6.prepare("SELECT sql FROM sqlite_master WHERE name = 'quotes'").pluck().get() as string).replace("'page', 'kindle', 'chapter', 'none'", "'page', 'kindle', 'none'");
+      const sql = (v6.prepare("SELECT sql FROM sqlite_master WHERE name = 'quotes'").pluck().get() as string).replace("'page', 'kindle', 'chapter', 'section', 'paragraph', 'none'", "'page', 'kindle', 'none'");
       v6.exec(`ALTER TABLE quotes RENAME TO q_old; ${sql}; DROP TABLE q_old; CREATE INDEX quotes_work ON quotes (work_id); DROP TABLE calibre_books;`);
       v6.pragma("legacy_alter_table = OFF");
       v6.pragma("foreign_keys = ON");
@@ -377,6 +377,9 @@ describe("schema", () => {
 
       const db7 = openDb(file);
       expect(db7.prepare("SELECT id, text, locator_kind, locator FROM quotes").all()).toEqual([{ id: 5, text: "Kept", locator_kind: "page", locator: "12" }]);
+      db7.prepare("UPDATE quotes SET locator_kind = 'chapter', locator = '7.2' WHERE id = 5").run();
+      // Schema 12: sections and paragraphs too.
+      db7.prepare("UPDATE quotes SET locator_kind = 'section', locator = 'Introduction' WHERE id = 5").run();
       db7.prepare("UPDATE quotes SET locator_kind = 'chapter', locator = '7.2' WHERE id = 5").run();
       expect(db7.pragma("foreign_key_check")).toEqual([]);
       expect(db7.pragma("foreign_keys", { simple: true })).toBe(1);

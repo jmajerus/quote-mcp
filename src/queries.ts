@@ -98,6 +98,8 @@ export function locatorText(kind: string, value: string | null): string | null {
   if (!value) return null;
   if (kind === "kindle") return `Kindle loc. ${value}`;
   if (kind === "chapter") return `chap. ${value}`;
+  if (kind === "section") return `sec. ${value}`;
+  if (kind === "paragraph") return `para. ${value}`;
   return /[–-]/.test(value) ? `pp. ${value}` : `p. ${value}`;
 }
 
@@ -132,7 +134,7 @@ function chapterNumber(title: string): string | null {
 export function chapterLocator(section: string | null | undefined): string | null {
   // EPUB titles carry invisible break hints ("7.\u200b2 The Chinese Panopticon"): a zero-width space or joiner,
   // a word joiner, a soft hyphen, a byte-order mark. They'd split the number, so they go first.
-  const titles = (section ?? "").replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, "").split(" › ").map((t) => t.trim()).filter(Boolean);
+  const titles = titlesOf(section);
   if (!titles.length) return null;
   for (let i = titles.length - 1; i >= 0; i--) {
     const n = chapterNumber(titles[i]);
@@ -141,11 +143,80 @@ export function chapterLocator(section: string | null | undefined): string | nul
   return titles.at(-1)!.replace(/[\s.:;,]+$/, "").slice(0, 200);
 }
 
+/** A locator kind the store keeps (quotes.locator_kind). */
+export type LocatorKind = "page" | "kindle" | "chapter" | "section" | "paragraph" | "none";
+
+/** A place in a source's outline, for a source with no printed pages: a chapter, or a section (numbered or titled). */
+export interface Structural { kind: "chapter" | "section"; value: string }
+
+const SECTION_NAMED = /^(?:section|sect?\.|§+)\s*(\d+(?:\.\d+)*|[ivxlc]+|[a-z]+)(?=$|[\s.:,;–—-])/i;
+const PART_NAMED = /^(?:part|pt\.)\s*(\d+(?:\.\d+)*|[ivxlc]+|[a-z]+)(?=$|[\s.:,;–—-])/i;
+
+/**
+ * A section's number in one outline title: "7.2 Watching", "Section 3", "§ 4"; with parts, "Part II" too (a part
+ * is the place only when nothing deeper is: "Part One › Introduction" is the Introduction).
+ */
+function sectionNumber(title: string, parts = false): string | null {
+  const t = title.trim();
+  const named = SECTION_NAMED.exec(t) ?? (parts ? PART_NAMED.exec(t) : null);
+  if (named) {
+    const n = named[1];
+    if (/^\d/.test(n)) return n;
+    const word = NUMBER_WORDS.indexOf(n.toLowerCase());
+    if (word >= 0) return String(word + 1);
+    return /^[ivxlc]+$/i.test(n) ? n.toUpperCase() : null;
+  }
+  // A dotted number leads the title: "7.2 Watching", "2.3.1 Scope". A chapter of its own ("Chapter 7.2") stays a chapter.
+  const dotted = /^(\d{1,3}(?:\.\d+)+)\.?(?=$|[\s:–—-])/.exec(t);
+  return dotted && !/^(?:chapter|chap\.?|ch\.?)\s/i.test(t) ? dotted[1] : null;
+}
+
+/**
+ * The locator for a place in a source with no printed pages, from its section path (outline titles joined with
+ * " › "): the deepest numbered title's number, as a section ("sec. 7.2", "Section 3", "Part II") or a chapter
+ * ("chap. 7", "Chapter IV", "Seven - …"); or, when no title is numbered, the deepest title as a section
+ * ("sec. Introduction"). Null for no section. docs/dev-briefs/unpaginated-locators.md §6.3.
+ */
+export function structuralLocator(section: string | null | undefined): Structural | null {
+  const titles = titlesOf(section);
+  if (!titles.length) return null;
+  for (let i = titles.length - 1; i >= 0; i--) {
+    const sec = sectionNumber(titles[i], i === titles.length - 1);
+    if (sec) return { kind: "section", value: sec };
+    const chap = chapterNumber(titles[i]);
+    if (chap) return { kind: "chapter", value: chap };
+  }
+  return { kind: "section", value: titles.at(-1)!.replace(/[\s.:;,]+$/, "").slice(0, 200) };
+}
+
+/** A section path's titles, without the invisible break hints EPUB titles carry (see chapterLocator). */
+function titlesOf(section: string | null | undefined): string[] {
+  return (section ?? "").replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, "").split(" › ").map((t) => t.trim()).filter(Boolean);
+}
+
+/**
+ * A locator as given ("p. 211", "211-212", "Kindle loc. 208", "chap. 7", "sec. 7.2", "sec. Introduction",
+ * "para. 12", "§ 4") as the store keeps it: its kind and value.
+ */
+export function parseLocator(locator: string | null | undefined): { kind: LocatorKind; value: string | null } {
+  const l = locator?.trim() || "";
+  if (!l) return { kind: "none", value: null };
+  const kindle = /^kindle(?:\s+loc(?:ation)?s?\.?)?\s*(.+)$/i.exec(l);
+  if (kindle) return { kind: "kindle", value: kindle[1].trim() };
+  const chapter = /^(?:chap(?:ter)?|ch)\.?\s+(.+)$/i.exec(l);
+  if (chapter) return { kind: "chapter", value: chapter[1].trim() };
+  const section = /^(?:sec(?:tion)?\.?|§+)\s*(.+)$/i.exec(l);
+  if (section) return { kind: "section", value: section[1].trim() };
+  const paragraph = /^(?:para(?:graph)?\.?|¶)\s*(.+)$/i.exec(l);
+  if (paragraph) return { kind: "paragraph", value: paragraph[1].trim() };
+  return { kind: "page", value: l.replace(/^pp?\.\s*/i, "") };
+}
+
 /** A chapter locator for Pandoc: a number as it is, a title in braces so Pandoc takes all of it as the locator. */
 export function pandocLocator(text: string): string {
-  const chapter = /^chap\. (.+)$/.exec(text);
-  if (!chapter || /^(?:\d+(?:\.\d+)*|[IVXLC]+)$/.test(chapter[1])) return text;
-  return `{chap. ${chapter[1].replace(/[{}]/g, "")}}`;
+  const place = /^(chap|sec|para)\. (.+)$/.exec(text);
+  if (!place || /^(?:\d+(?:\.\d+)*|[IVXLC]+)$/.test(place[2])) return text;
+  return `{${place[1]}. ${place[2].replace(/[{}]/g, "")}}`;
 }
 
 // --- Concepts ------------------------------------------------------------------------------------
@@ -509,6 +580,7 @@ export function citeQuote(db: DB, id: number) {
     warnings.push(q.attribution ? `No work to cite; the quote is attributed to ${q.attribution}.` : "No work to cite.");
   }
   if (q.kind === "note") warnings.push("This is a note (your own words), not a quote: there's no quoted text to cite, only the work and the place.");
+  else if (!q.locator && q.flags.includes("unpaginated")) warnings.push("This edition has no printed page numbers or chapter outline; cite the work without a page.");
   else if (!q.locator) warnings.push("The quote has no page or location.");
   if (q.status === "unparsed") warnings.push("This quote hasn't been split from its note yet; check its text before using it.");
   if (q.flags.includes("anchor_lost")) {
@@ -517,11 +589,17 @@ export function citeQuote(db: DB, id: number) {
       ? "The paper's PDF has changed and papers-mcp no longer finds these words in it. The quote was checked when saved; check it against the current PDF before quoting."
       : "The Calibre book's file has changed and corpus-mcp no longer finds these words in it. The quote was checked when saved; check it against the current edition before quoting.");
   }
+  if (q.flags.includes("unverified_page")) {
+    warnings.push(/^pp?\. /.test(q.locator ?? "")
+      ? "This PDF's printed page numbering hasn't been verified; cited using the page that was supplied (check with render_page and pin_page_labels, or mark it unpaginated)."
+      : "This PDF's printed page numbering hasn't been verified; cited by chapter/section (check a page with render_page and pin_page_labels, or mark it unpaginated).");
+  }
+  if (q.flags.includes("page_disagrees")) warnings.push("The page given when this quote was saved disagrees with the source's page numbering; check the page before citing it (see the quote's history).");
   if (q.flags.includes("ocr_suspect")) warnings.push("Some words may be OCR errors; check them against the book (see suspect_words in get_quote).");
   const kindle = q.locator?.startsWith("Kindle");
-  const chapter = q.locator?.startsWith("chap. ");
+  const place = /^(chap|sec|para)\. (.+)$/.exec(q.locator ?? "");
   const locator = !q.locator || kindle ? null
-    : chapter ? { label: "chapter", locator: q.locator.slice("chap. ".length) }
+    : place ? { label: ({ chap: "chapter", sec: "section", para: "paragraph" } as const)[place[1] as "chap" | "sec" | "para"], locator: place[2] }
     : { label: "page", locator: q.locator.replace(/^pp?\. /, "") };
   const pandoc = citekey ? `[@${citekey}${pandocAt}]` : null;
   // Extraction owns paragraph structure; preserve the stored wording and intentional breaks.
@@ -576,7 +654,7 @@ export function listProposals(db: DB, args: { status?: "pending" | "accepted" | 
 
 // --- Worklists -----------------------------------------------------------------------------------
 
-export const QUEUES = ["unparsed", "ambiguous_works", "unmatched_works", "unresolved_tags", "no_locator", "ocr_suspect", "unbalanced_quotes", "commentary_mixed", "chapter_author", "kindle_locator", "title_tag_only", "compound_tag", "anchor_lost", "anchor_missing", "refers_back", "proposals"] as const;
+export const QUEUES = ["unparsed", "ambiguous_works", "unmatched_works", "unresolved_tags", "no_locator", "ocr_suspect", "unbalanced_quotes", "commentary_mixed", "chapter_author", "kindle_locator", "title_tag_only", "compound_tag", "anchor_lost", "anchor_missing", "unverified_page", "page_disagrees", "unpaginated", "refers_back", "proposals"] as const;
 export type Queue = (typeof QUEUES)[number];
 /** The worklist of quotes whose first word may point back to words before them (src/selection.ts): the admin's alone. */
 export const REFERS_BACK = "refers_back";

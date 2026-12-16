@@ -4,7 +4,8 @@ import { ToolError } from "./common.js";
 import { type DB, NEXT_QUOTE_ID, getMeta, now, setMeta } from "./db.js";
 import { type WorkCorrection, correctWork, creators } from "./import.js";
 import { citedKey, citekeyOf } from "./csl.js";
-import { calibreSource, chapterLocator, currentAnchor, getQuote } from "./queries.js";
+import { type LocatorKind, calibreSource, chapterLocator, currentAnchor, getQuote, locatorText, parseLocator, structuralLocator } from "./queries.js";
+import { gradeOfFlags } from "./parse.js";
 import { type ClientSeen, corpusGenerative, readProvenance, stamp as provenanceStamp } from "./provenance.js";
 import { lettersOf, quoteKey, yearOf } from "./text.js";
 import { bookTexts } from "./edits.js";
@@ -39,7 +40,9 @@ export interface Book {
   zotero: { library: string; key: string } | null; [field: string]: unknown;
 }
 export type Verified =
-  | { match: true; exact: boolean; text: string; locator: string | null; page_label: string | null; section: string | null; anchor: Record<string, unknown>; book: Book; restored?: Restored }
+  | { match: true; exact: boolean; text: string; locator: string | null; page_label: string | null; section: string | null; anchor: Record<string, unknown>; book: Book; restored?: Restored;
+      /** Where the source's page labels come from (docs/dev-briefs/unpaginated-locators.md §3); absent from a server before Phase 0. */
+      label_source?: string | null }
   | { match: false; closest: Record<string, unknown>[]; book: Book };
 
 /**
@@ -398,6 +401,11 @@ export interface AddQuoteArgs {
   /** The 1-based position in the book's file, as corpus-mcp's read_book shows it: where its check starts looking. Not citable. */
   file_page?: number;
   /**
+   * A locator other than a printed page, for a work with no text to check against: "chap. 3", "sec. Introduction",
+   * "para. 4", "Kindle loc. 208" (or "p. 44"). For a verified quote the source's place is used, and this only warns when it differs.
+   */
+  locator?: string;
+  /**
    * Deprecated: page_label, as add_quote took it before file_page and page_label were named. Also where corpus-mcp starts
    * looking when file_page isn't given, and not checked against the passage found.
    */
@@ -509,7 +517,7 @@ const labelOf = (label: string) => label.trim().replace(/^pp?\.\s*/i, "").replac
  * deprecated page), where corpus-mcp starts looking (file_page, or page's number when there's no file_page), and
  * which of them to check against the passage it finds (those given by their own names).
  */
-interface Pages { label: string | undefined; hint: number | undefined; checkLabel: boolean; checkFile: boolean }
+interface Pages { label: string | undefined; hint: number | undefined; checkLabel: boolean; checkFile: boolean; locator?: string }
 
 function pagesOf(args: AddQuoteArgs): Pages {
   const label = args.page_label?.trim() || undefined;
@@ -520,7 +528,11 @@ function pagesOf(args: AddQuoteArgs): Pages {
   if (label && legacy && labelOf(label) !== labelOf(legacy)) {
     throw new ToolError(`page (deprecated; it means page_label here) is ${JSON.stringify(legacy)} but page_label is ${JSON.stringify(label)}. Pass page_label alone. Nothing was saved.`, { error: "page-mismatch" });
   }
-  return { label: label ?? legacy, hint: args.file_page ?? (label ? undefined : pageOf(legacy)), checkLabel: label !== undefined, checkFile: args.file_page !== undefined };
+  const locator = args.locator?.trim() || undefined;
+  // A page given as locator ("p. 44") is a page_label, checked as one.
+  const asPage = !label && !legacy && locator && parseLocator(locator).kind === "page" ? parseLocator(locator).value ?? undefined : undefined;
+  return { label: label ?? legacy ?? asPage, hint: args.file_page ?? (label ? undefined : pageOf(legacy)), checkLabel: label !== undefined || asPage !== undefined,
+    checkFile: args.file_page !== undefined, ...(locator && !asPage ? { locator } : {}) };
 }
 
 /** Whether a printed page given ("211", "211-212") falls on the pages the passage was found on. */
@@ -540,8 +552,12 @@ function filePages(anchor: Record<string, unknown>): { start: number; end: numbe
 }
 
 interface Plan {
-  status: "verified" | "transcribed"; work: number; text: string; locatorKind: "page" | "chapter"; locator: string | null; section: string | null;
-  position: { section: string | null; page_label: string | null; file_page: number | null } | null; anchor: Record<string, unknown> | null; book: Book | null; exact: boolean; note: string;
+  status: "verified" | "transcribed"; work: number; text: string; locatorKind: LocatorKind; locator: string | null; section: string | null;
+  position: { section: string | null; page_label: string | null; file_page: number | null; label_source?: string | null } | null;
+  /** What the caller is told about the place chosen (a page given that the source doesn't print, a file_page off by one). */
+  warnings?: string[];
+  /** Flags the place sets: unverified_page, page_disagrees, unpaginated (docs/dev-briefs/unpaginated-locators.md §6.4). */
+  flags?: string[]; anchor: Record<string, unknown> | null; book: Book | null; exact: boolean; note: string;
   /** corpus-mcp's restoration of lost letters, kept with the origin beside the reading it gave (src/edits.ts bookText). */
   restored?: Restored;
   /** The Zotero item papers-mcp checked the words against, in place of a Calibre book. */
@@ -624,6 +640,7 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (takenOver) return { saved: false, taken_over: true, reason: "The work already had these words; corpus-mcp's quote was joined to it.", anchored, warnings, ...sourceOf(db, id), book: plan.book, quote: getQuote(db, id) };
   if (plan.status === "verified" && !plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
   if (plan.status === "transcribed") warnings.push(plan.note);
+  warnings.push(...(plan.warnings ?? []));
   const alike = startsAlike(db, plan.work, plan.text, id);
   if (alike.length) warnings.push(`Quote ${alike.join(" and quote ")} of this work begins with the same words.${origin === ORIGIN && !o.reader ? " To lengthen a saved quote rather than save another, pass its number as extends." : ""}`);
   return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
@@ -710,8 +727,10 @@ function startsAlike(db: DB, work: number, text: string, except: number): number
 const hintOf = (args: AddQuoteArgs | undefined) => (args ? (args.file_page ?? (args.page_label?.trim() ? undefined : pageOf(args.page))) : undefined);
 
 export async function planQuote(db: DB, t: Target, text: string, pages: Pages, corpus: CorpusClient | null, spoken = false): Promise<Plan> {
+  // A transcribed quote's place is the one given: a page, or a chapter, section, paragraph, or Kindle location.
+  const given = parseLocator(pages.locator ?? pages.label ?? null);
   const transcribed = (work: number, note: string, book: Book | null = null, item?: ItemRef): Plan =>
-    ({ status: "transcribed", work, text, locatorKind: "page", locator: pages.label?.trim() || null, section: null, position: null, anchor: null, book, exact: true, ...(item ? { item } : {}),
+    ({ status: "transcribed", work, text, locatorKind: given.kind, locator: given.value, section: null, position: null, anchor: null, book, exact: true, ...(item ? { item } : {}),
       note: pages.checkFile ? `${note} file_page wasn't used: it's a place in a Calibre book's file, and the words weren't checked against one.` : note });
   // Spoken on the capture page: the words are what was heard, corrected by the person, not a passage to prove against a file.
   if (spoken) {
@@ -753,36 +772,106 @@ export async function planQuote(db: DB, t: Target, text: string, pages: Pages, c
       { error: "no-match", message: `Not found in ${v.book.title} (${v.book.book_id}). Nothing was saved.`, closest: v.closest, ...source });
   }
   const files = filePages(v.anchor);
-  checkPages(pages, v, files, name, source);
+  const place = placeOf(pages, v, files, name, source);
   // The work comes from the book corpus-mcp matched, unless the caller named it and the book isn't in Zotero; a paper's is its item's.
   const work = v.book.zotero ? bookWork(db, v.book) : t.work ? t.work() : calibreWork(db, v.book);
   const item = papers ? (v as unknown as { item: ItemRef }).item : undefined;
-  // A printed page when the book has one; an EPUB has none, and is cited by chapter, from its section.
-  const page_ = v.page_label ? v.locator?.replace(/^pp?\.\s*/, "") ?? v.page_label : null;
-  const chapter = page_ ? null : chapterLocator(v.section);
-  return { status: "verified", work, text: v.text, locatorKind: chapter ? "chapter" : "page", locator: page_ ?? chapter, section: v.locator ? null : v.section,
-    position: { section: v.section, page_label: v.page_label, file_page: files?.start ?? null }, anchor: v.anchor, book: item ? null : v.book, exact: v.exact, note: "",
+  return { status: "verified", work, text: v.text, locatorKind: place.kind, locator: place.value, section: place.kind === "page" ? null : v.section,
+    position: { section: v.section, page_label: v.page_label, file_page: files?.start ?? null, ...("label_source" in v ? { label_source: v.label_source ?? null } : {}) },
+    anchor: v.anchor, book: item ? null : v.book, exact: v.exact, note: "", warnings: place.warnings, flags: place.flags,
     ...(v.restored ? { restored: v.restored } : {}), ...(item ? { item } : {}) };
 }
 
+/** Label sources whose labels are printed page numbers, which may be cited as "p. N" (docs/dev-briefs/unpaginated-locators.md §3). */
+export const PRINTED_SOURCES = ["pinned", "pdf", "inferred", "zotero_pages"] as const;
+/** Printed numbering a person pinned or the PDF declares: it overrides a page the caller gives. */
+const AUTHORITATIVE = ["pinned", "pdf"];
+
+interface Place { kind: LocatorKind; value: string | null; warnings: string[]; flags: string[] }
+
+/** The place in a source with no printed page here: its chapter or section, from the section path, or none. */
+function structuralPlace(section: string | null | undefined): Pick<Place, "kind" | "value"> {
+  const s = structuralLocator(section);
+  return s ? { kind: s.kind, value: s.value } : { kind: "none", value: null };
+}
+
 /**
- * Refuses a passage found somewhere other than the file_page or page_label given (by those names; the deprecated
- * page isn't checked), naming both, so a citation can't take a page the passage isn't on.
+ * Where a verified passage is cited: once the words match, the quote is saved; pagination only chooses the
+ * locator and adds warnings and flags. docs/dev-briefs/unpaginated-locators.md §6.1:
+ *   pinned, pdf            the source's printed page; a page given that differs is overridden, with a warning.
+ *   inferred, zotero_pages the source's page, unless a page given differs: that is kept, flagged page_disagrees.
+ *   unpaginated            its chapter or section (a page given isn't used); none at all is flagged unpaginated.
+ *   file                   a page given is kept, else the chapter or section; flagged unverified_page.
+ * A server that doesn't send label_source may send file positions as page_label, so then a page given that
+ * disagrees with a non-null page_label is still refused (page-mismatch), as before.
  */
-function checkPages(pages: Pages, v: Extract<Verified, { match: true }>, files: { start: number; end: number } | null, name = "corpus-mcp",
-  source: Record<string, unknown> = { book: v.book }): void {
+function placeOf(pages: Pages, v: Extract<Verified, { match: true }>, files: { start: number; end: number } | null, name = "corpus-mcp",
+  source: Record<string, unknown> = { book: v.book }): Place {
+  const warnings: string[] = [];
+  const flags: string[] = [];
   const endLabel = typeof v.anchor.end_page_label === "string" ? v.anchor.end_page_label : null;
-  const labelOk = !pages.checkLabel || (v.page_label !== null && sameLabel(pages.label!, v.page_label, endLabel));
-  // An anchor that doesn't say its file pages can't confirm the file_page given, so it's refused too.
-  const fileOk = !pages.checkFile || (files !== null && pages.hint! >= files.start && pages.hint! <= files.end);
-  if (labelOk && fileOk) return;
+  const given = pages.checkLabel ? pages.label : undefined;
   const span = (a: string | number, b: string | number) => (a === b ? `${a}` : `${a}–${b}`);
-  const given = [pages.checkFile ? `file_page ${pages.hint}` : null, pages.checkLabel ? `page_label ${JSON.stringify(pages.label)}` : null].filter(Boolean).join(" and ");
-  const foundLabel = v.page_label ? `page_label ${JSON.stringify(span(v.page_label, endLabel ?? v.page_label))}` : "no page_label (an EPUB or MOBI has no printed pages: it's cited by chapter, so leave page_label out)";
-  const found = `${files ? `file_page ${span(files.start, files.end)}` : "an unknown file_page"} and ${foundLabel}`;
-  throw new ToolError(`${name} found the passage in ${v.book.title} (${v.book.book_id}) at ${found}, but ${given} was given. Nothing was saved. file_page is the position in the book's file (read_book's page); page_label is the number printed on the page, the one to cite. Pass the right one, or leave it out.`,
-    { error: "page-mismatch", given: { ...(pages.checkFile ? { file_page: pages.hint } : {}), ...(pages.checkLabel ? { page_label: pages.label } : {}) },
-      found: { file_page: files?.start ?? null, page_label: v.page_label, section: v.section }, ...source });
+  // The file_page given only says where to start looking: the passage is saved where it was found.
+  if (pages.checkFile && files && (pages.hint! < files.start || pages.hint! > files.end)) {
+    warnings.push(`Passage was found on file_page ${span(files.start, files.end)} (hint was file_page ${pages.hint}); saved at file_page ${files.start}.`);
+  }
+  const printed = v.page_label ? (v.locator?.replace(/^pp?\.\s*/, "") ?? pageSpan(v.page_label, endLabel)) : null;
+  const disagrees = given !== undefined && v.page_label !== null && !sameLabel(given, v.page_label, endLabel);
+  const label_source = "label_source" in v && typeof v.label_source === "string" ? v.label_source : null;
+  const structural = () => {
+    const s = structuralPlace(v.section);
+    return { ...s, located: s.value ? `${s.kind === "chapter" ? "chap." : "sec."} ${s.value}` : "the work, without a page" };
+  };
+  const done = (p: Pick<Place, "kind" | "value">): Place => {
+    // A chapter, section, or paragraph given for a verified passage is only a claim: the source's place is used.
+    const claimed = pages.locator ? parseLocator(pages.locator) : null;
+    if (claimed && claimed.kind !== "page" && !(claimed.kind === p.kind && claimed.value === p.value)) {
+      const used = locatorText(p.kind, p.value) ?? "the work, without a page";
+      warnings.push(`The source places this passage at ${used}, not ${pages.locator}; saved as ${used}.`);
+    }
+    return { kind: p.kind, value: p.value, warnings, flags };
+  };
+
+  if (label_source === "unpaginated" || (label_source === null && v.page_label === null)) {
+    const s = structural();
+    if (given !== undefined) warnings.push(`This source has no printed page numbers, so page_label ${JSON.stringify(given)} was not used; located as ${s.located}.`);
+    if (!s.value) flags.push("unpaginated");
+    return done(s);
+  }
+  if (label_source === null) {
+    // An older server: its page_label may be a file position, so a disagreement can't be settled here.
+    if (!disagrees) return done({ kind: "page", value: printed });
+    const found = `${files ? `file_page ${span(files.start, files.end)}` : "an unknown file_page"} and page_label ${JSON.stringify(span(v.page_label!, endLabel ?? v.page_label!))}`;
+    throw new ToolError(`${name} found the passage in ${v.book.title} (${v.book.book_id}) at ${found}, but page_label ${JSON.stringify(given)} was given. Nothing was saved. file_page is the position in the book's file (read_book's page); page_label is the number printed on the page, the one to cite. Pass the right one, or leave it out.`,
+      { error: "page-mismatch", given: { page_label: given }, found: { file_page: files?.start ?? null, page_label: v.page_label, section: v.section }, ...source });
+  }
+  if (label_source === "file") {
+    flags.push("unverified_page");
+    if (given !== undefined) {
+      warnings.push(`Kept your page_label ${JSON.stringify(given)} because this PDF's page numbering isn't pinned yet; run pin_page_labels so future quotes get it automatically.`);
+      return done({ kind: "page", value: labelOf(given) });
+    }
+    const s = structural();
+    warnings.push(`This PDF's printed page numbering hasn't been verified, so the quote is located as ${s.located}, not by its file position. Check a page with render_page, then pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true.`);
+    return done(s);
+  }
+  // Printed numbering: pinned, pdf, inferred, zotero_pages (or a source this build doesn't know, taken as printed).
+  if (printed === null) {
+    if (given !== undefined) {
+      warnings.push(`This page has no printed label in the source; kept your page_label ${JSON.stringify(given)}.`);
+      return done({ kind: "page", value: labelOf(given) });
+    }
+    return done(structural());
+  }
+  if (!disagrees) return done({ kind: "page", value: printed });
+  if (AUTHORITATIVE.includes(label_source)) {
+    warnings.push(`Source prints p. ${printed}, not p. ${labelOf(given!)}; saved as p. ${printed}.`);
+    return done({ kind: "page", value: printed });
+  }
+  flags.push("page_disagrees");
+  warnings.push(`The source's numbering (${label_source}) puts this on p. ${printed}; kept your p. ${labelOf(given!)}. Pin the numbering with pin_page_labels if p. ${printed} is right.`);
+  return done({ kind: "page", value: labelOf(given!) });
 }
 
 /**
@@ -797,7 +886,7 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     : reader ? provenanceStamp("reader", false, stamp, caller?.by ?? "lan")
     : origin === "corpus" ? provenanceStamp("corpus-mcp", corpusGenerative(source), stamp, (source?.created_by as string | null) ?? null)
     : provenanceStamp("mcp", true, stamp, caller?.by ?? null, caller?.client));
-  const flags = [...(plan.locator ? [] : ["no_locator"]), ...(plan.anchor ? [ANCHOR_MISSING] : [])];
+  const flags = placeFlags(plan);
   const comment = commentOf(plan, args.comment);
   const raw = originRaw(args, plan, requestId, source);
   return db.transaction((): number | Record<string, unknown> => {
@@ -808,8 +897,9 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     const earlier = alreadySaved(db, origin, requestId, plan.work, plan.text);
     if (earlier) return earlier;
     const id = db.prepare(`INSERT INTO quotes (id, kind, work_id, text, text_key, locator_kind, locator, chapter_author, comment, status, grade, flags, created_at, created_by, updated_at, updated_by, provenance)
-      VALUES (${NEXT_QUOTE_ID}, 'quote', ?, ?, ?, ?, ?, ?, ?, ?, 'A', ?, ?, ?, ?, ?, ?) RETURNING id`).pluck()
-      .get(plan.work, plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, args.chapter_author?.trim() || null, comment, plan.status, JSON.stringify(flags), stamp, actor, stamp, actor, provenance) as number;
+      VALUES (${NEXT_QUOTE_ID}, 'quote', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).pluck()
+      .get(plan.work, plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, args.chapter_author?.trim() || null, comment, plan.status,
+        gradeOfFlags(plan.flags ?? []), JSON.stringify(flags), stamp, actor, stamp, actor, provenance) as number;
     db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, version, raw, imported_at) VALUES (?, ?, ?, NULL, ?, ?)").run(origin, requestId, id, raw, stamp);
     if (plan.book) keepCalibreBook(db, plan.book, stamp);
     const tags = [...new Set((args.tags ?? []).map((t) => t.trim()).filter(Boolean))];
@@ -822,6 +912,13 @@ function save(db: DB, args: AddQuoteArgs, plan: Plan, requestId: string, actor: 
     refreshSentences(db);
     return id;
   })();
+}
+
+/** Place flags the quote should carry, as a plan gives them: unpaginated in place of no_locator, and anchor_missing until posted. */
+export const PLACE_FLAGS = ["no_locator", "unverified_page", "page_disagrees", "unpaginated"];
+export function placeFlags(plan: Plan): string[] {
+  const own = plan.flags ?? [];
+  return [...(plan.locator || own.includes("unpaginated") ? [] : ["no_locator"]), ...own, ...(plan.anchor ? [ANCHOR_MISSING] : [])];
 }
 
 /** A chapter of an EPUB has no page: its section is the place, kept in the comment, before the caller's. */
@@ -919,13 +1016,14 @@ async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, req
     refuseUnlessExtendable(now_!, `Nothing was saved; quote ${e.id} is unchanged`);
     const q = db.prepare("SELECT text, comment, flags FROM quotes WHERE id = ?").get(e.id) as { text: string; comment: string | null; flags: string };
     if (q.text !== e.text) nothing(`Quote ${e.id} changed while the new text was being checked.`);
-    const kept = (JSON.parse(q.flags) as string[]).filter((f) => f !== "no_locator" && f !== ANCHOR_MISSING && f !== ANCHOR_LOST);
-    const flags = [...kept, ...(plan.locator ? [] : ["no_locator"]), ...(plan.anchor ? [ANCHOR_MISSING] : [])];
+    const kept = (JSON.parse(q.flags) as string[]).filter((f) => !PLACE_FLAGS.includes(f) && f !== ANCHOR_MISSING && f !== ANCHOR_LOST);
+    const flags = [...kept, ...placeFlags(plan)];
     // The comment the agent gave before, without the section line the old place put in front of it.
     const own = args.comment !== undefined ? args.comment : (q.comment ?? "").replace(/^Section: [^\n]*(\n\n)?/, "");
     const comment = commentOf(plan, own);
-    db.prepare(`UPDATE quotes SET text = ?, text_key = ?, locator_kind = ?, locator = ?, comment = ?, flags = ?, sentence = NULL, updated_at = ?, updated_by = ? WHERE id = ?`)
-      .run(plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, comment, JSON.stringify(flags), stamp, actor, e.id);
+    db.prepare(`UPDATE quotes SET text = ?, text_key = ?, locator_kind = ?, locator = ?, comment = ?, flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END,
+      sentence = NULL, updated_at = ?, updated_by = ? WHERE id = ?`)
+      .run(plan.text, quoteKey(plan.text), plan.locator ? plan.locatorKind : "none", plan.locator, comment, JSON.stringify(flags), gradeOfFlags(flags), stamp, actor, e.id);
     db.prepare("INSERT INTO quote_origins (kind, ref, quote_id, version, raw, imported_at) VALUES (?, ?, ?, NULL, ?, ?)").run(origin, requestId, e.id, originRaw(args, plan, requestId), stamp);
     if (plan.book) keepCalibreBook(db, plan.book, stamp);
     for (const tag of new Set((args.tags ?? []).map((t) => t.trim()).filter(Boolean))) {
@@ -943,6 +1041,7 @@ async function extend(db: DB, e: Extendable, args: AddQuoteArgs, plan: Plan, req
     if (!anchored) warnings.push(`${source.name ?? "corpus-mcp"} didn't store the new anchor; the quote is flagged anchor_missing and the next import posts it again.`);
   }
   if (!plan.exact) warnings.push(`The text is ${plan.item ? "the paper's" : "the book's"} wording, which differs from what was sent (quote marks, spacing, or case).`);
+  warnings.push(...(plan.warnings ?? []));
   return { saved: true, extended: e.id, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, e.id) };
 }
 
@@ -1111,7 +1210,7 @@ export async function followAnchors(db: DB, corpus: CorpusClient): Promise<{ rea
         // A quote whose anchor the other service keeps (a book's, or a paper's) isn't this feed's to change.
         if (!keepsAnchor(corpus, (JSON.parse(origin.raw) as { anchor?: unknown }).anchor)) continue;
         const stamp = now();
-        // An orphaned change carries the last anchor with sha256 null; the one kept stays the last good one.
+        // An orphaned change carries the last anchor (corpus-mcp and papers-mcp send the sha256 of the file it was last found in); the one kept stays the last good one.
         if (c.anchor && c.kind !== "orphaned") {
           const raw = JSON.parse(origin.raw) as Record<string, unknown>;
           if (JSON.stringify(raw.anchor) !== JSON.stringify(c.anchor)) {
@@ -1258,26 +1357,91 @@ export function fillChapterLocators(db: DB, o: { apply?: boolean; ids?: number[]
   return fills;
 }
 
-interface AnchorLabels { page_label?: string | null; end_page_label?: string | null }
+interface AnchorLabels { page_label?: string | null; end_page_label?: string | null; label_source?: string | null; section?: string | null }
 
 /**
- * A new anchor whose printed page differs from the old one's (corpus-mcp's pages were labelled or relabelled, as
- * pin_page_labels does for a PDF whose printed numbers are offset from its file pages): the quote's page follows,
- * with a history entry, when it is still the page the old anchor gave. A page set to anything else (a person's
- * correction) is left alone; `quote-mcp locators` lists those.
+ * The locator add_quote would give a passage at this anchor, when no page was given: its printed page when the
+ * source prints one (an anchor from before label_source counts its page_label as printed, as quote-mcp did then),
+ * else its chapter or section, else none.
+ */
+export function anchorLocator(a: AnchorLabels | undefined): { kind: LocatorKind; value: string | null } {
+  if (!a) return { kind: "none", value: null };
+  const printed = a.label_source == null || (PRINTED_SOURCES as readonly string[]).includes(a.label_source);
+  if (a.page_label && printed) return { kind: "page", value: pageSpan(a.page_label, a.end_page_label) };
+  return structuralPlace(a.section);
+}
+
+/** The flags an anchor's place sets on a quote that follows it (no_locator, unverified_page, unpaginated). */
+function anchorFlags(a: AnchorLabels, l: { value: string | null }): string[] {
+  if (a.label_source === "unpaginated" && !l.value) return ["unpaginated"];
+  return [...(l.value ? [] : ["no_locator"]), ...(a.label_source === "file" ? ["unverified_page"] : [])];
+}
+
+const shown = (l: { kind: string; value: string | null }) => locatorText(l.kind, l.value);
+
+/**
+ * A new anchor that places the passage differently (corpus-mcp's or papers-mcp's pages were pinned, relabelled,
+ * marked unpaginated, or found to be file positions; its outline changed): the quote's locator follows, in either
+ * direction (page → chapter/section/none, and back), with a history entry, when it is still what the old anchor
+ * gave. A quote whose page a caller supplied (unverified_page, page_disagrees) is reconciled instead: a pinned or
+ * PDF page that agrees clears the flag; one that disagrees leaves the page and the flag for a person; a source
+ * marked unpaginated turns unverified_page into page_disagrees. A locator set to anything else (a person's
+ * correction), one a person set even to the anchor's place, or one with a pending locator proposal, is left alone; `quote-mcp locators` lists those.
+ * docs/dev-briefs/unpaginated-locators.md §6.5.
  */
 function relabel(db: DB, c: AnchorChange, before: AnchorLabels | undefined, stamp: string, name = "corpus-mcp"): boolean {
   const after = c.anchor as AnchorLabels;
-  if (!before?.page_label || !after.page_label) return false;
-  const [from, to] = [pageSpan(before.page_label, before.end_page_label), pageSpan(after.page_label, after.end_page_label)];
-  if (from === to) return false;
-  const q = db.prepare("SELECT locator FROM quotes WHERE id = ? AND locator_kind = 'page'").get(c.quote_id) as { locator: string | null } | undefined;
-  if (!q?.locator || q.locator.replace(/-/g, "–") !== from) return false;
-  db.prepare("UPDATE quotes SET locator = ?, updated_at = ?, updated_by = ? WHERE id = ?").run(to, stamp, name, c.quote_id);
-  db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'locator', ?, ?, ?, ?)")
-    .run(c.quote_id, stamp, JSON.stringify({ locator: `p. ${q.locator}` }), JSON.stringify({ locator: `p. ${to}` }), name,
-      `${name} change ${c.seq}: the ${name === "papers-mcp" ? "paper's" : "book's"} pages were relabelled, and the passage is on printed page ${to}`);
-  return true;
+  const q = db.prepare("SELECT locator_kind, locator, flags FROM quotes WHERE id = ?").get(c.quote_id) as { locator_kind: LocatorKind; locator: string | null; flags: string } | undefined;
+  if (!q) return false;
+  // A person is deciding its place (a pending proposal for its locator): the proposal would go stale.
+  if (db.prepare("SELECT 1 FROM proposals WHERE quote_id = ? AND status = 'pending' AND json_extract(change, '$.locator') IS NOT NULL").get(c.quote_id)) return false;
+  // A person chose its place (an edit or an accepted proposal that set the locator): never overwritten, even when it
+  // matches what the old anchor gave. Other edits (a comment, the text) leave the place following its anchor.
+  if (db.prepare("SELECT 1 FROM history WHERE quote_id = ? AND kind = 'edited' AND json_type(after, '$.locator') IS NOT NULL").get(c.quote_id)) return false;
+  const flags = JSON.parse(q.flags) as string[];
+  const current = { kind: q.locator_kind, value: q.locator };
+  const same = (a: { kind: string; value: string | null }, b: { kind: string; value: string | null }) =>
+    (a.value === null && b.value === null) || (a.kind === b.kind && (a.value ?? "").replace(/-/g, "–") === (b.value ?? "").replace(/-/g, "–"));
+  const write = (to: { kind: LocatorKind; value: string | null }, newFlags: string[], reason: string) => {
+    db.prepare("UPDATE quotes SET locator_kind = ?, locator = ?, flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END, updated_at = ?, updated_by = ? WHERE id = ?")
+      .run(to.value ? to.kind : "none", to.value, JSON.stringify(newFlags), gradeOfFlags(newFlags), stamp, name, c.quote_id);
+    db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'locator', ?, ?, ?, ?)")
+      .run(c.quote_id, stamp, JSON.stringify({ locator: shown(current) }), JSON.stringify({ locator: shown(to) }), name, `${name} change ${c.seq}: ${reason}`);
+    return true;
+  };
+  const setFlags = (newFlags: string[], reason: string) => {
+    if (JSON.stringify(newFlags) === JSON.stringify(flags)) return false;
+    db.prepare("UPDATE quotes SET flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END, updated_at = ?, updated_by = ? WHERE id = ?")
+      .run(JSON.stringify(newFlags), gradeOfFlags(newFlags), stamp, name, c.quote_id);
+    db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'flags', ?, ?, ?, ?)")
+      .run(c.quote_id, stamp, JSON.stringify({ flags }), JSON.stringify({ flags: newFlags }), name, `${name} change ${c.seq}: ${reason}`);
+    return true;
+  };
+  const from = anchorLocator(before), to = anchorLocator(after);
+  const noun = name === "papers-mcp" ? "paper's" : "book's";
+
+  // A page the caller supplied: the old anchor didn't give it, so it is reconciled, never moved.
+  const supplied = current.kind === "page" && (flags.includes("unverified_page") || flags.includes("page_disagrees")) && !same(current, from);
+  if (supplied) {
+    if (after.label_source && AUTHORITATIVE.includes(after.label_source) && after.page_label) {
+      if (!sameLabel(current.value!, after.page_label, after.end_page_label ?? null)) return false;
+      return setFlags(flags.filter((f) => f !== "unverified_page" && f !== "page_disagrees"), `the ${noun} pinned numbering agrees with the page given, p. ${current.value}`);
+    }
+    if (after.label_source === "unpaginated" && flags.includes("unverified_page")) {
+      return setFlags([...flags.filter((f) => f !== "unverified_page" && f !== "page_disagrees"), "page_disagrees"],
+        `the ${noun} file was marked as having no printed pages, but p. ${current.value} was given: a person should decide`);
+    }
+    return false;
+  }
+  // Still what the old anchor gave (or, for a chapter saved before section locators, what it gave then).
+  const follows = same(current, from) || (current.kind === "chapter" && current.value === chapterLocator(before?.section));
+  if (!follows || same(from, to)) return false;
+  const kept = flags.filter((f) => !PLACE_FLAGS.includes(f));
+  const reason = to.kind === "page" ? `the ${noun} pages were relabelled, and the passage is on printed page ${to.value}`
+    : after.label_source === "unpaginated" ? `the ${noun} file has no printed pages, so the passage is located by ${shown(to) ?? "the work alone"}`
+    : after.label_source === "file" ? `the ${noun} page numbers are file positions, not printed pages, so the passage is located by ${shown(to) ?? "the work alone"}`
+    : `the passage's place in the ${noun} outline is now ${shown(to) ?? "unknown"}`;
+  return write(to, [...kept, ...anchorFlags(after, to)], reason);
 }
 
 export interface PageFix { id: number; from: string; to: string; edited: boolean; source: "corpus" | "anchor" }
@@ -1333,4 +1497,84 @@ export async function fillPageLocators(db: DB, corpus: CorpusClient | null, o: {
     }
   })();
   return fixes;
+}
+
+export interface PlaceFix {
+  id: number; from: string | null; to: string | null; flags: string[]; reason: string;
+  /** Why it was listed and not changed: a person edited it, or a proposal for its locator is pending. */
+  left?: "edited" | "proposal";
+}
+
+/**
+ * Verified quotes whose locator came from an anchor saved before corpus-mcp and papers-mcp said where their page
+ * labels come from (label_source; docs/dev-briefs/unpaginated-locators.md §6.5 backfill). Their first refresh after
+ * that sent the anchors again without printed pages for file positions, and the old page wasn't followed then:
+ *   - a page that is the passage's file position, on a source whose labels are file positions or that has no
+ *     printed pages, becomes its chapter or section (flagged unverified_page, or unpaginated when there is none);
+ *   - another page on such a source (one someone supplied) is kept and flagged unverified_page (file) or
+ *     page_disagrees (unpaginated), for a person;
+ *   - a chapter, section, or no locator on a source that now prints a page for the passage takes that page;
+ *   - no locator on a source with no printed pages is flagged unpaginated, not no_locator.
+ * A quote a person edited, or one with a pending proposal (a person is deciding its place), is listed and left
+ * alone. Dry run unless apply.
+ */
+export function fillPlaceLocators(db: DB, o: { apply?: boolean; ids?: number[]; actor?: string } = {}): PlaceFix[] {
+  const rows = db.prepare(`SELECT q.id, q.locator_kind, q.locator, q.flags, q.edited, o.raw,
+      EXISTS (SELECT 1 FROM proposals p WHERE p.quote_id = q.id AND p.status = 'pending' AND json_extract(p.change, '$.locator') IS NOT NULL) AS proposal
+    FROM quotes q JOIN quote_origins o ON o.quote_id = q.id
+    WHERE o.kind IN ('agent', 'corpus') AND q.status = 'verified' AND q.kind = 'quote' AND json_extract(o.raw, '$.anchor') IS NOT NULL
+    ORDER BY q.id, o.imported_at DESC, o.rowid DESC`).all() as
+    { id: number; locator_kind: LocatorKind; locator: string | null; flags: string; edited: number; raw: string; proposal: number }[];
+  const fixes: (PlaceFix & { toKind: LocatorKind; before: string })[] = [];
+  const seen = new Set<number>();
+  for (const r of rows) {
+    if (seen.has(r.id) || (o.ids && !o.ids.includes(r.id))) continue;
+    seen.add(r.id);
+    const a = (JSON.parse(r.raw) as { anchor: AnchorLabels & { start_page?: number; end_page?: number } }).anchor;
+    const src = a.label_source;
+    if (!src) continue;
+    const flags = JSON.parse(r.flags) as string[];
+    const kept = flags.filter((f) => !PLACE_FLAGS.includes(f));
+    const current = { kind: r.locator_kind, value: r.locator };
+    const left = r.edited ? "edited" as const : r.proposal ? "proposal" as const : undefined;
+    const push = (to: { kind: LocatorKind; value: string | null }, newFlags: string[], reason: string) => {
+      if (to.value === current.value && to.kind === current.kind && JSON.stringify(newFlags) === JSON.stringify(flags)) return;
+      fixes.push({ id: r.id, from: shown(current), to: shown(to), toKind: to.value ? to.kind : "none", flags: newFlags, reason, before: r.flags, ...(left ? { left } : {}) });
+    };
+    const unprinted = src === "file" || src === "unpaginated";
+    if (unprinted && current.kind === "page" && current.value) {
+      const start = typeof a.start_page === "number" ? a.start_page + 1 : null;
+      const end = typeof a.end_page === "number" ? a.end_page + 1 : start;
+      const position = start === null ? null : pageSpan(String(start), String(end));
+      if (position !== null && current.value.replace(/-/g, "–") === position) {
+        const to = structuralPlace(a.section);
+        push(to, [...kept, ...anchorFlags(a, to)], `p. ${position} is the passage's file position, not a printed page (${src === "file" ? "the PDF's page numbers are file positions" : "the source has no printed pages"})`);
+      } else {
+        const flag = src === "file" ? "unverified_page" : "page_disagrees";
+        push(current, [...flags.filter((f) => f !== "unverified_page" && f !== "page_disagrees"), flag],
+          `p. ${current.value} was given, but ${src === "file" ? "the PDF's page numbering isn't pinned" : "the source has no printed pages"}: a person should check it`);
+      }
+    } else if ((PRINTED_SOURCES as readonly string[]).includes(src) && a.page_label && current.kind !== "page" && current.kind !== "kindle") {
+      const to = { kind: "page" as const, value: pageSpan(a.page_label, a.end_page_label) };
+      push(to, kept, `the source prints a page for the passage: p. ${to.value}`);
+    } else if (src === "unpaginated" && !current.value && !flags.includes("unpaginated")) {
+      push(current, [...kept, "unpaginated"], "the source has no printed pages or outline place for the passage");
+    }
+  }
+  if (o.apply) {
+    const actor = o.actor ?? "migrate";
+    db.transaction(() => {
+      const stamp = now();
+      for (const f of fixes) {
+        if (f.left) continue;
+        const value = f.to === null ? null : parseLocator(f.to).value;
+        const changed = db.prepare(`UPDATE quotes SET locator_kind = ?, locator = ?, flags = ?, grade = CASE WHEN status = 'unparsed' THEN grade ELSE ? END, updated_at = ?, updated_by = ?
+          WHERE id = ? AND edited = 0 AND flags = ?`).run(f.toKind, value, JSON.stringify(f.flags), gradeOfFlags(f.flags), stamp, actor, f.id, f.before).changes;
+        if (!changed) continue;
+        db.prepare("INSERT INTO history (quote_id, at, kind, before, after, actor, reason) VALUES (?, ?, 'locator', ?, ?, ?, ?)")
+          .run(f.id, stamp, JSON.stringify({ locator: f.from, flags: JSON.parse(f.before) }), JSON.stringify({ locator: f.to, flags: f.flags }), actor, f.reason);
+      }
+    })();
+  }
+  return fixes.map(({ toKind: _k, before: _b, ...f }) => f);
 }
