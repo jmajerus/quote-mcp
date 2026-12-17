@@ -59,9 +59,17 @@ export function readingUuid(key: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+/** readings-mcp's GET /api/csl answer: the reading's CSL item, by its citekey, from its own metadata (local) or Zotero's (holdings). */
+export interface ReadingCsl {
+  key: string; citekey: string | null; citekey_source: "pinned" | "zotero" | "proposed" | null; csl_source: string | null;
+  item: Record<string, unknown>;
+}
+
 /** readings-mcp's client, with its items feed. */
 export interface ReadingsClient extends CorpusClient {
   kind: "readings";
+  /** A reading's CSL item (GET /api/csl), or null when readings-mcp has no such reading. */
+  csl(key: string): Promise<ReadingCsl | null>;
   /** The items feed, or null when it hasn't changed since the ETag given. */
   itemsFeed(etag?: string): Promise<{ etag: string | null; items: ReadingItem[] } | null>;
 }
@@ -119,6 +127,15 @@ export function readingsClient({ baseUrl, timeoutMs = 20_000, retryDelayMs = 3_0
         await request("DELETE", `/api/anchors/${quoteId}`);
       } catch (error) {
         if (!(error instanceof CorpusError && error.status === 404)) throw error;
+      }
+    },
+    csl: async (key) => {
+      try {
+        const answer = (await request("GET", `/api/csl?reading=${encodeURIComponent(key)}`)) as ReadingCsl | null;
+        return answer && typeof answer.item === "object" && answer.item !== null ? answer : null;
+      } catch (error) {
+        if (error instanceof CorpusError && error.status === 404) return null;
+        throw error;
       }
     },
     itemsFeed: async (etag) => {
@@ -189,4 +206,32 @@ export async function refreshReadingItems(db: DB, readings: ReadingsClient): Pro
     if (feed.etag) setMeta(db, "readings_items_etag", feed.etag);
   })();
   return { items: feed.items.length, unchanged: false };
+}
+
+/** Keeps readings-mcp's CSL item for a reading, for cite_quote; nothing when readings-mcp has no such reading. */
+export async function keepReadingCsl(db: DB, readings: ReadingsClient, uuid: string): Promise<boolean> {
+  const answer = await readings.csl(readingKey(uuid));
+  if (!answer) return false;
+  db.prepare(`INSERT INTO reading_csl (reading_uuid, data, fetched_at) VALUES (?, ?, ?)
+    ON CONFLICT (reading_uuid) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at`).run(uuid.toLowerCase(), JSON.stringify(answer), now());
+  return true;
+}
+
+/**
+ * Brings the CSL item of each reading a work not yet in Zotero was quoted from up to date: corrected metadata, a pinned
+ * citekey. Run with each import, after the items feed. A filed reading's work is cited from Zotero, so it isn't asked for.
+ */
+export async function refreshReadingCsl(db: DB, readings: ReadingsClient): Promise<{ readings: number; kept: number; failed: string[] }> {
+  const uuids = db.prepare(`SELECT DISTINCT lower(o.ref) FROM work_origins o JOIN works w ON w.id = o.work_id
+    WHERE o.kind = 'reading' AND w.match != 'zotero' ORDER BY 1`).pluck().all() as string[];
+  let kept = 0;
+  const failed: string[] = [];
+  for (const uuid of uuids) {
+    try {
+      if (await keepReadingCsl(db, readings, uuid)) kept++;
+    } catch (error) {
+      failed.push(`${readingKey(uuid)}: ${(error as Error).message}`);
+    }
+  }
+  return { readings: uuids.length, kept, failed };
 }

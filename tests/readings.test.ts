@@ -8,7 +8,7 @@ import { getMeta } from "../src/db.js";
 import { holdingsCounts } from "../src/holdings.js";
 import { anchorService, isPaperAnchor, keepsAnchor } from "../src/papers.js";
 import { citeQuote, getQuote } from "../src/queries.js";
-import { type ReadingItem, isReadingAnchor, readingRelation, readingsClient, refreshReadingItems } from "../src/readings.js";
+import { type ReadingItem, isReadingAnchor, readingRelation, readingsClient, refreshReadingCsl, refreshReadingItems } from "../src/readings.js";
 import { makeStore } from "./fixture.js";
 
 const PRIMARY = "users/1";
@@ -43,6 +43,9 @@ class FakeReadings {
   noText = new Set<string>();
   /** Readings merged into another: the former UUID, and the reading it now is. verify follows them, as readings-mcp does. */
   aliases: Record<string, string> = {};
+  /** The readings /api/csl was asked about, and the CSL type it answers with. */
+  cslAsked: string[] = [];
+  cslType = "article-journal";
   /** A section path for a reading's paragraphs; none by default. */
   sections: Record<string, string> = {};
 
@@ -118,6 +121,14 @@ class FakeReadings {
     if (url.pathname === "/api/readings/items") {
       if (new Headers(init?.headers).get("if-none-match") === this.etag) return json(304, null);
       return json(200, { version: 1, items: (this.listed ? this.readings : []).map((r) => ({ ...this.ref(r), sha256: "x", indexed_at: "2026-12-17T06:00:00Z" })) }, { etag: this.etag });
+    }
+    if (url.pathname === "/api/csl") {
+      this.cslAsked.push(url.searchParams.get("reading")!);
+      const r = this.readings.find((x) => `reading:${x.uuid}` === url.searchParams.get("reading"));
+      if (!r) return json(404, { error: "no-reading" });
+      return json(200, { key: `reading:${r.uuid}`, citekey: r.citekey, citekey_source: r.citekey_source, csl_source: r.zotero ? "holdings" : "local",
+        item: { id: r.citekey, type: this.cslType, title: r.title, author: [{ family: "Doe", given: "Jane" }], issued: { "date-parts": [[2025]] },
+          "container-title": "Journal of Measures", page: "67-72", URL: "https://example.org/tyranny", note: `Reading-ID: reading:${r.uuid}` } });
     }
     const pages = /^\/admin\/readings\/([^/]+)\/pages$/.exec(url.pathname);
     if (pages) {
@@ -220,6 +231,31 @@ describe("add_quote for a reading", () => {
     // A retry answers with the reading, and the place: its paragraph, as a fresh save does.
     expect(await addQuote(db, { work: `reading:${ARTICLE}`, text }, options())).toMatchObject({ saved: false, book: null, reading: { reading_uuid: ARTICLE },
       position: { section: null, page_label: null, file_page: 2, paragraph: 2, end_paragraph: 2 } });
+  });
+
+  it("cites an unfiled reading's work by readings-mcp's CSL item, kept at save and refreshed at import", async () => {
+    const r = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, options());
+    const id = idOf(r);
+    expect(fake.cslAsked).toEqual([`reading:${ARTICLE}`]);
+    expect(citeQuote(db, id)).toMatchObject({
+      item_type: "journalArticle", citekey: "doe2025tyranny", pandoc: "[@doe2025tyranny, para. 3]",
+      csl: { id: "doe2025tyranny", type: "article-journal", "container-title": "Journal of Measures", page: "67-72", URL: "https://example.org/tyranny" },
+      warnings: [expect.stringMatching(/readings-mcp proposes for the reading/)],
+    });
+    // A second save doesn't ask again; the import does, and takes a citekey pinned since.
+    await addQuote(db, { work: `reading:${ARTICLE}`, text: "Metrics promise clarity." }, options());
+    expect(fake.cslAsked).toHaveLength(1);
+    fake.readings[0] = { ...fake.readings[0], citekey: "doe2025metrics", citekey_source: "pinned" };
+    fake.etag = '"pinned"';
+    await refreshReadingItems(db, readings());
+    expect(await refreshReadingCsl(db, readings())).toEqual({ readings: 1, kept: 1, failed: [] });
+    expect(citeQuote(db, id)).toMatchObject({ citekey: "doe2025metrics", csl: { id: "doe2025metrics" }, warnings: [expect.stringMatching(/the one readings-mcp has for the reading/)] });
+  });
+
+  it("cites an unfiled reading's work from its own record when readings-mcp's CSL item isn't kept", async () => {
+    const r = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, { ...options(), readings: null });
+    expect(citeQuote(db, idOf(r))).toMatchObject({ item_type: "webpage", citekey: "doe2025tyranny", csl: { id: "doe2025tyranny", type: "webpage", title: "The Tyranny of Metrics in Everyday Life" } });
+    expect(citeQuote(db, idOf(r)).csl).not.toHaveProperty("container-title");
   });
 
   it("cites a passage across paragraphs as a span, follows its anchor there, and cites by section when the reading has headings", async () => {

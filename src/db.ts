@@ -18,7 +18,7 @@ import { refreshSentences } from "./selection.js";
 
 export type DB = Database.Database;
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /**
  * The quotes table. A locator is a printed page, a Kindle location, or, for a source with no printed pages (an
@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS reading_items (
   reading_uuid TEXT PRIMARY KEY COLLATE NOCASE, zotero_library TEXT, zotero_key TEXT COLLATE NOCASE, relation TEXT, data TEXT NOT NULL, fetched_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reading_items_zotero ON reading_items (zotero_library, zotero_key);
+-- 14: readings-mcp's CSL item for each reading a work not yet in Zotero was quoted from (its GET /api/csl), which
+-- cite_quote cites the work by until it's filed, as calibre_books is for a Calibre book (src/readings.ts).
+CREATE TABLE IF NOT EXISTS reading_csl (reading_uuid TEXT PRIMARY KEY COLLATE NOCASE, data TEXT NOT NULL, fetched_at TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS schemes (
   id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, label TEXT NOT NULL, description TEXT, created_at TEXT NOT NULL

@@ -544,13 +544,27 @@ export function calibreBookOf(db: DB, workId: number, quoteId?: number): { calib
 }
 
 /** The reading a work not in Zotero was made for (src/capture.ts), as readings-mcp's items feed last listed it. */
-function readingOf(db: DB, workId: number): { key: string; citekey: string | null; citekey_source: string | null } | null {
-  const uuid = db.prepare("SELECT ref FROM work_origins WHERE kind = 'reading' AND work_id = ? LIMIT 1").pluck().get(workId) as string | undefined;
+function readingOf(db: DB, workId: number): { key: string; citekey: string | null; citekey_source: string | null; csl: Record<string, unknown> | null } | null {
+  // The UUID readings-mcp lists now, before one it has since merged into it.
+  const uuid = db.prepare(`SELECT o.ref FROM work_origins o WHERE o.kind = 'reading' AND o.work_id = ?
+    ORDER BY EXISTS (SELECT 1 FROM reading_items r WHERE r.reading_uuid = o.ref) DESC, EXISTS (SELECT 1 FROM reading_csl c WHERE c.reading_uuid = o.ref) DESC, o.rowid LIMIT 1`)
+    .pluck().get(workId) as string | undefined;
   if (!uuid) return null;
   const kept = db.prepare("SELECT data FROM reading_items WHERE reading_uuid = ?").pluck().get(uuid) as string | undefined;
   const item = kept ? (JSON.parse(kept) as { citekey?: string | null; citekey_source?: string | null }) : {};
-  return { key: `reading:${uuid.toLowerCase()}`, citekey: item.citekey ?? null, citekey_source: item.citekey_source ?? null };
+  const cslKept = db.prepare("SELECT data FROM reading_csl WHERE reading_uuid = ?").pluck().get(uuid) as string | undefined;
+  const csl = cslKept ? (JSON.parse(cslKept) as { citekey?: string | null; citekey_source?: string | null; item?: Record<string, unknown> }) : null;
+  // The items feed is copied at each import, the CSL item at a save too: the feed's citekey first, as the newer at an import.
+  const named = item.citekey ? item : csl ?? {};
+  return { key: `reading:${uuid.toLowerCase()}`, citekey: named.citekey ?? null, citekey_source: named.citekey_source ?? null,
+    csl: csl?.item && typeof csl.item === "object" ? csl.item : null };
 }
+
+/** The Zotero item type for a CSL type readings-mcp gives, for cite_quote's item_type; null when there's no plain match. */
+const CSL_ITEM_TYPES: Record<string, string> = {
+  "article-journal": "journalArticle", "article-magazine": "magazineArticle", "article-newspaper": "newspaperArticle", book: "book", chapter: "bookSection",
+  webpage: "webpage", "post-weblog": "blogPost", report: "report", thesis: "thesis", "paper-conference": "conferencePaper", document: "document",
+};
 
 /** The citekey readings-mcp has for a reading: pinned there, or a Zotero match's; else the one it proposes. */
 function readingCitekey(reading: { citekey: string | null; citekey_source: string | null } | null): { key: string; proposed: boolean } | null {
@@ -591,7 +605,8 @@ export function citeQuote(db: DB, id: number) {
   let csl: Record<string, unknown> | null = null;
   let citekey: string | null = null;
   const z = row ? zoteroData(db, row.zotero_library as string, row.zotero_key as string) : null;
-  const itemType = (z?.data.itemType ?? (typeof row?.item_type === "string" ? row.item_type : null)) || null;
+  let itemTypeOverride: string | undefined;
+  const itemType = () => itemTypeOverride ?? ((z?.data.itemType ?? (typeof row?.item_type === "string" ? row.item_type : null)) || null);
   if (row && z) {
     csl = zoteroToCsl(row.zotero_key as string, z.data);
     citekey = z.citekey;
@@ -615,7 +630,12 @@ export function citeQuote(db: DB, id: number) {
     const reading = calibre ? null : readingOf(db, row.id as number);
     const key = calibre ? calibreCitekey(calibre.book ?? null) : readingCitekey(reading);
     const authors = json<string[]>(row.authors as string, []);
-    csl = {
+    // A reading's work is cited by readings-mcp's CSL item (journal, pages, URL), under the citekey it has now.
+    if (reading?.csl) {
+      csl = { ...reading.csl, id: key?.key ?? reading.csl.id ?? `work-${row.id}` };
+      const type = typeof reading.csl.type === "string" ? CSL_ITEM_TYPES[reading.csl.type] : undefined;
+      if (type && !z) itemTypeOverride = type;
+    } else csl = {
       id: key?.key ?? `work-${row.id}`, type: cslType(typeof row.item_type === "string" ? row.item_type : null), title: row.title,
       author: authors.map((a) => {
         if (calibre || reading) return calibreAuthor(a);
@@ -674,7 +694,7 @@ export function citeQuote(db: DB, id: number) {
   const source = q.status === "verified" ? calibreSource(db, id) : null;
   return {
     kind: q.kind, quote: q.kind === "note" ? null : q.text,
-    ...(source ? { book: source.book, position: source.position } : {}), ...(q.kind === "note" ? { note: q.note } : {}), locator, locator_text: q.locator, chapter_author: q.chapter_author, item_type: itemType, csl, citekey, pandoc, ...(editions ? { editions } : {}),
+    ...(source ? { book: source.book, position: source.position } : {}), ...(q.kind === "note" ? { note: q.note } : {}), locator, locator_text: q.locator, chapter_author: q.chapter_author, item_type: itemType(), csl, citekey, pandoc, ...(editions ? { editions } : {}),
     ...(q.chapter_author ? { note: `The passage is by ${q.chapter_author}, in an edited volume; cite the chapter if your style needs it.` } : {}),
     warnings,
   };
