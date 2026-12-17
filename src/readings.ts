@@ -28,6 +28,8 @@ export interface ReadingZotero { library: string; key: string; relation: "same" 
 export interface ReadingRef {
   reading_uuid: string; key: string; zotero: ReadingZotero | null; title: string; authors: string[]; year: string | number | null;
   citekey: string | null; citekey_source?: "pinned" | "zotero" | "proposed" | null; format?: string | null; coverage?: string | null; excerpt_range?: string | null;
+  /** UUIDs merged into this reading, should verify name them as the items feed does; read when present. */
+  former_uuids?: string[];
 }
 
 /** One entry of readings-mcp's items feed: an active, indexed reading. */

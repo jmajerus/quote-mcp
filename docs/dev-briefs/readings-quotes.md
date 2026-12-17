@@ -69,7 +69,8 @@ route is LAN only. The details are in readings-mcp's `src/anchors.ts`.
 - **The import job:**
   - copies the items feed,
   - moves a merged reading's work to its new UUID (the feed's `former_uuids`), or folds it into the
-    work the new reading already has,
+    work the new reading already has. A save that names the former UUID does the same before the
+    import runs, since readings-mcp's answer names the reading it is now,
   - folds in the works of readings filed since,
   - posts readings' anchors that failed,
   - follows readings-mcp's anchor changes, kept under `readings_anchor_log` and `readings_anchor_seq`.

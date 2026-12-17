@@ -41,6 +41,8 @@ class FakeReadings {
   anchorErrors: number[] = [];
   changes: AnchorChange[] = [];
   noText = new Set<string>();
+  /** Readings merged into another: the former UUID, and the reading it now is. verify follows them, as readings-mcp does. */
+  aliases: Record<string, string> = {};
   /** A section path for a reading's paragraphs; none by default. */
   sections: Record<string, string> = {};
 
@@ -68,7 +70,9 @@ class FakeReadings {
       new Response(status === 204 || status === 304 ? null : JSON.stringify(b), { status, headers: { "content-type": "application/json", ...headers } });
     if (url.pathname === "/api/verify") {
       this.verified.push(body!);
-      const key = String(body!.reading);
+      const asked = String(body!.reading);
+      const former = /^reading:(.+)$/.exec(asked)?.[1];
+      const key = former && this.aliases[former] ? `reading:${this.aliases[former]}` : asked;
       const named = this.readings.filter((r) => key === `reading:${r.uuid}` || key === r.uuid || (r.zotero && key === `zotero:${r.zotero.library}/${r.zotero.key}`));
       if (!named.length) return json(404, { error: "no-reading" });
       const withText = named.filter((r) => !this.noText.has(r.uuid));
@@ -213,8 +217,9 @@ describe("add_quote for a reading", () => {
     expect(citeQuote(db, id)).toMatchObject({ citekey: "doe2025tyranny", pandoc: "[@doe2025tyranny, para. 2]", locator: { label: "paragraph", locator: "2" },
       warnings: [expect.stringMatching(/readings-mcp proposes for the reading/)] });
     expect(db.prepare("SELECT reason FROM history WHERE quote_id = ? AND kind = 'added'").pluck().get(id)).toMatch(/reading reading:aaaaaaaa-.* \(readings-mcp\)/);
-    // A retry answers with the reading.
-    expect(await addQuote(db, { work: `reading:${ARTICLE}`, text }, options())).toMatchObject({ saved: false, book: null, reading: { reading_uuid: ARTICLE } });
+    // A retry answers with the reading, and the place: its paragraph, as a fresh save does.
+    expect(await addQuote(db, { work: `reading:${ARTICLE}`, text }, options())).toMatchObject({ saved: false, book: null, reading: { reading_uuid: ARTICLE },
+      position: { section: null, page_label: null, file_page: 2, paragraph: 2, end_paragraph: 2 } });
   });
 
   it("cites a passage across paragraphs as a span, follows its anchor there, and cites by section when the reading has headings", async () => {
@@ -312,6 +317,26 @@ describe("add_quote for a reading", () => {
     expect(followReadingAliases(db)).toMatchObject([{ work: stray, into: oldWork, quotes: 1 }]);
     expect(workOf(idOf(old))).toBe(oldWork);
     delete TEXTS[NEW];
+  });
+
+  it("keeps a merged reading's quotes on one work when it is named by its former UUID before the import has run", async () => {
+    const NEW = "ffffffff-6666-4666-8666-666666666666";
+    const old = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, options());
+    // readings-mcp merges ARTICLE into NEW; the import hasn't copied the feed yet.
+    fake.readings[0] = { ...fake.readings[0], uuid: NEW };
+    fake.aliases[ARTICLE] = NEW;
+    TEXTS[NEW] = TEXTS[ARTICLE];
+    try {
+      const byFormer = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Metrics promise clarity." }, options());
+      expect(byFormer).toMatchObject({ reading: { reading_uuid: NEW } });
+      expect(workOf(idOf(byFormer))).toBe(workOf(idOf(old)));
+      // The work has the new UUID now, so the Reader's key for the merged reading finds it too.
+      const byNew = await addQuote(db, { work: `reading:${NEW}`, text: "It was a quiet shift" }, options());
+      expect(workOf(idOf(byNew))).toBe(workOf(idOf(old)));
+      expect(db.prepare("SELECT COUNT(*) FROM works WHERE match = 'unmatched' AND id IN (SELECT work_id FROM work_origins WHERE kind = 'reading')").pluck().get()).toBe(1);
+    } finally {
+      delete TEXTS[NEW];
+    }
   });
 
   it("graduates at save time when readings-mcp says the reading is filed before the import does", async () => {

@@ -366,7 +366,9 @@ function unfiledReadingWork(db: DB, ref: Pick<ReadingRef, "reading_uuid" | "titl
  * excerpt ("excerpt_of") its shelf book's; a work made for the reading before it was filed is folded into that one,
  * so its quotes graduate as a Calibre book's do. An unfiled reading has a work of its own, keyed by its UUID.
  */
-function readingWork(db: DB, ref: ReadingRef): number {
+function readingWork(db: DB, ref: ReadingRef, named?: string): number {
+  // A reading named by a UUID readings-mcp has since merged into this one: the work made for that UUID is this reading's.
+  adoptReadingAliases(db, ref.reading_uuid, [named, ...(ref.former_uuids ?? [])], "add_quote");
   if (!ref.zotero) return unfiledReadingWork(db, ref);
   const { library, key, relation } = ref.zotero;
   const id = zoteroWork(db, library, key);
@@ -408,28 +410,37 @@ export function followReadingMatches(db: DB, actor = "import"): CalibreFold[] {
  * former_uuids): a work made for a former UUID takes the reading's own UUID too, or, when the reading already has a
  * work, is folded into it. Run before followReadingMatches, which then graduates the work as the reading's.
  */
-export function followReadingAliases(db: DB, actor = "import"): { work: number; into: number; title: string; quotes: number }[] {
-  const rows = db.prepare(`SELECT r.reading_uuid AS uuid, lower(f.value) AS former FROM reading_items r, json_each(r.data, '$.former_uuids') f
-    WHERE json_type(r.data, '$.former_uuids') = 'array' ORDER BY r.reading_uuid, f.key`).all() as { uuid: string; former: string }[];
-  const folds: { work: number; into: number; title: string; quotes: number }[] = [];
-  db.transaction(() => {
-    for (const r of rows) {
-      const from = knownReadingWork(db, r.former);
-      if (from === undefined) continue;
-      const into = knownReadingWork(db, r.uuid);
-      if (into === undefined) {
-        db.prepare("INSERT OR IGNORE INTO work_origins (kind, ref, work_id) VALUES ('reading', ?, ?)").run(r.uuid.toLowerCase(), from);
-        continue;
-      }
-      if (into === from) continue;
-      const w = db.prepare("SELECT title, match FROM works WHERE id = ?").get(from) as { title: string; match: string };
-      const to = db.prepare("SELECT match, zotero_key FROM works WHERE id = ?").get(into) as { match: string; zotero_key: string | null };
-      const quotes = absorbWork(db, from, into, { stamp: now(), actor, was: w.match, is: to.match === "zotero" ? `zotero ${to.zotero_key}` : to.match,
-        reason: `readings-mcp merged reading ${r.former} into reading ${r.uuid}` });
-      folds.push({ work: from, into, title: w.title, quotes });
+export function followReadingAliases(db: DB, actor = "import"): ReadingAliasFold[] {
+  const rows = db.prepare(`SELECT r.reading_uuid AS uuid, json_group_array(f.value) AS former FROM reading_items r, json_each(r.data, '$.former_uuids') f
+    WHERE json_type(r.data, '$.former_uuids') = 'array' GROUP BY r.reading_uuid ORDER BY r.reading_uuid`).all() as { uuid: string; former: string }[];
+  return rows.flatMap((r) => adoptReadingAliases(db, r.uuid, JSON.parse(r.former) as string[], actor));
+}
+
+export interface ReadingAliasFold { work: number; into: number; title: string; quotes: number }
+
+/**
+ * Gives a reading the works made for UUIDs readings-mcp has merged into it: a former UUID's work takes the reading's own
+ * UUID too, or, when the reading already has a work, is folded into it. Nothing for a UUID with no work here.
+ */
+function adoptReadingAliases(db: DB, uuid: string, aliases: (string | null | undefined)[], actor: string): ReadingAliasFold[] {
+  const self = uuid.toLowerCase();
+  const formers = [...new Set(aliases.filter((a): a is string => typeof a === "string" && a.trim() !== "").map((a) => a.trim().toLowerCase()))].filter((a) => a !== self);
+  if (!formers.length) return [];
+  return db.transaction(() => formers.flatMap((former): ReadingAliasFold[] => {
+    const from = knownReadingWork(db, former);
+    if (from === undefined) return [];
+    const into = knownReadingWork(db, self);
+    if (into === undefined) {
+      db.prepare("INSERT OR IGNORE INTO work_origins (kind, ref, work_id) VALUES ('reading', ?, ?)").run(self, from);
+      return [];
     }
-  })();
-  return folds;
+    if (into === from) return [];
+    const w = db.prepare("SELECT title, match FROM works WHERE id = ?").get(from) as { title: string; match: string };
+    const to = db.prepare("SELECT match, zotero_key FROM works WHERE id = ?").get(into) as { match: string; zotero_key: string | null };
+    const quotes = absorbWork(db, from, into, { stamp: now(), actor, was: w.match, is: to.match === "zotero" ? `zotero ${to.zotero_key}` : to.match,
+      reason: `readings-mcp merged reading ${former} into reading ${self}` });
+    return [{ work: from, into, title: w.title, quotes }];
+  }))();
 }
 
 /** A reading as readings-mcp would name it, from the copy of its items feed and the store's work, for a quote saved transcribed. */
@@ -864,16 +875,22 @@ async function contextOf(db: DB, id: number, o: AddQuoteOptions): Promise<{ cont
  * a paper, the Zotero item papers-mcp checked it against, and for a reading the reading readings-mcp did, and its
  * position, with book null, as a fresh save answers.
  */
-export function sourceOf(db: DB, id: number): { book: Record<string, unknown> | null; item?: ItemRef; reading?: ReadingRef; position?: NonNullable<ReturnType<typeof calibreSource>>["position"] } {
+export function sourceOf(db: DB, id: number): { book: Record<string, unknown> | null; item?: ItemRef; reading?: ReadingRef;
+  position?: NonNullable<ReturnType<typeof calibreSource>>["position"] & { paragraph?: number; end_paragraph?: number } } {
   const s = calibreSource(db, id);
   if (s) return { book: s.book, ...(s.position ? { position: s.position } : {}) };
   const raw = db.prepare(`SELECT raw FROM quote_origins WHERE quote_id = ? AND kind IN ('agent', 'corpus')
     AND (json_extract(raw, '$.item') IS NOT NULL OR json_extract(raw, '$.reading') IS NOT NULL) ORDER BY imported_at DESC, rowid DESC LIMIT 1`).pluck().get(id) as string | undefined;
   if (!raw) return { book: null };
-  const r = JSON.parse(raw) as { item?: ItemRef; reading?: ReadingRef; position?: { section: string | null; page_label: string | null; file_page?: number | null } };
+  const r = JSON.parse(raw) as { item?: ItemRef; reading?: ReadingRef;
+    position?: { section: string | null; page_label: string | null; file_page?: number | null; paragraph?: number; end_paragraph?: number } };
   const a = currentAnchor(db, id);
+  // A reading's paragraphs, the newest anchor's when it has them (readings-mcp re-anchors), as section and file_page are.
+  const para = typeof a?.paragraph === "number" ? { paragraph: a.paragraph, end_paragraph: typeof a.end_paragraph === "number" ? a.end_paragraph : a.paragraph }
+    : a?.paragraph === null ? {}
+    : typeof r.position?.paragraph === "number" ? { paragraph: r.position.paragraph, end_paragraph: r.position.end_paragraph ?? r.position.paragraph } : {};
   const position = r.position ? { section: a?.section !== undefined ? a.section : r.position.section, page_label: r.position.page_label,
-    file_page: typeof a?.start_page === "number" ? a.start_page + 1 : (r.position.file_page ?? null) } : null;
+    file_page: typeof a?.start_page === "number" ? a.start_page + 1 : (r.position.file_page ?? null), ...para } : null;
   return { book: null, ...(r.item ? { item: r.item } : {}), ...(r.reading ? { reading: r.reading } : {}), ...(position ? { position } : {}) };
 }
 
@@ -947,7 +964,7 @@ export async function planQuote(db: DB, t: Target, text: string, pages: Pages, c
       // papers-mcp names the item, which is the target's own; readings-mcp the reading, which places the work; corpus-mcp the book, which may.
       const book = papers || readings ? undefined : (error.body?.book as Book | undefined);
       const ref = readings ? (error.body?.reading as ReadingRef | undefined) : undefined;
-      const plan = transcribed(book ? bookWork(db, book) : ref ? readingWork(db, ref) : t.work!(), `Saved transcribed: ${noun} has no usable text to check the words against.`, book ?? null,
+      const plan = transcribed(book ? bookWork(db, book) : ref ? readingWork(db, ref, t.reading) : t.work!(), `Saved transcribed: ${noun} has no usable text to check the words against.`, book ?? null,
         papers ? (error.body?.item as ItemRef | undefined) : undefined);
       return ref ? { ...plan, reading: ref } : plan;
     }
@@ -971,7 +988,7 @@ export async function planQuote(db: DB, t: Target, text: string, pages: Pages, c
   const place = placeOf(pages, v, files, name, source);
   // The work comes from the book corpus-mcp matched, unless the caller named it and the book isn't in Zotero; a paper's
   // is its item's; a reading's is the Zotero item it's filed as or an excerpt of, else its own.
-  const work = ref ? readingWork(db, ref) : v.book.zotero ? bookWork(db, v.book) : t.work ? t.work() : calibreWork(db, v.book);
+  const work = ref ? readingWork(db, ref, t.reading) : v.book.zotero ? bookWork(db, v.book) : t.work ? t.work() : calibreWork(db, v.book);
   const item = papers ? (v as unknown as { item: ItemRef }).item : undefined;
   const paragraph = typeof v.paragraph === "number" ? { paragraph: v.paragraph, end_paragraph: typeof v.end_paragraph === "number" ? v.end_paragraph : v.paragraph } : {};
   return { status: "verified", work, text: v.text, locatorKind: place.kind, locator: place.value, section: place.kind === "page" ? null : v.section,
