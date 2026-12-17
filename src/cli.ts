@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUSINESS_AND_LITERATURE, addAuthors, authorFills, mirrorItems } from "./authors.js";
 import { canonicalizeCitekeys, loadBiblioCatalogue } from "./bibkeys.js";
-import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, followReadingMatches, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
+import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, followReadingAliases, followReadingMatches, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
 import { holdingsConfig } from "./holdings-worklist.js";
 import { papersClient, papersConfig, refreshPaperItems } from "./papers.js";
 import { readingsClient, readingsConfig, refreshReadingItems } from "./readings.js";
@@ -192,6 +192,7 @@ async function importCommand() {
     } catch (error) {
       say(`readings-mcp's items not refreshed: ${(error as Error).message}\n`);
     }
+    for (const f of followReadingAliases(db)) console.log(`Work ${f.work} (${f.title}) was a reading readings-mcp merged into another: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into}, and quote:${f.work} still resolves.`);
     for (const f of followReadingMatches(db)) console.log(`Work ${f.work} (${f.title}) is a reading filed in Zotero now: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into} (${f.to}), and quote:${f.work} still resolves.`);
     try {
       const a = await retryAnchors(db, client);

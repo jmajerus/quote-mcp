@@ -13,7 +13,8 @@ import { firstLibrary, json } from "./queries.js";
  * counted. Every entry has its work_id, and former_work_ids lists the ids of works since filed into it,
  * so holdings-mcp can move a quote:<id> key to the work's zotero: key. An unmatched work made for a
  * Calibre book (by add_quote) has its calibre_uuid, an exact link to the book; one made for a reading not filed in
- * Zotero has its reading_uuid, holdings-mcp's reading:<uuid> (src/readings.ts). Served at GET
+ * Zotero has its reading_uuid, holdings-mcp's reading:<uuid> (src/readings.ts): the one readings-mcp lists now, after a
+ * merge (former_work_ids then names any work folded in). Served at GET
  * /api/holdings/counts, on the LAN only, with a strong ETag.
  */
 
@@ -32,7 +33,8 @@ export function holdingsCounts(db: DB, library: string | null = firstLibrary(db)
       SUM(q.kind = 'quote') AS quotes, SUM(q.kind = 'note') AS notes, SUM(q.kind = 'quote' AND q.status = 'verified') AS verified,
       (SELECT json_group_array(CAST(o.ref AS INTEGER)) FROM work_origins o WHERE o.kind = 'work' AND o.work_id = w.id) AS former,
       (SELECT o.ref FROM work_origins o WHERE o.kind = 'calibre' AND o.work_id = w.id LIMIT 1) AS calibre_uuid,
-      (SELECT lower(o.ref) FROM work_origins o WHERE o.kind = 'reading' AND o.work_id = w.id LIMIT 1) AS reading_uuid
+      (SELECT lower(o.ref) FROM work_origins o WHERE o.kind = 'reading' AND o.work_id = w.id
+        ORDER BY EXISTS (SELECT 1 FROM reading_items r WHERE r.reading_uuid = o.ref) DESC, o.rowid LIMIT 1) AS reading_uuid
     FROM works w JOIN quotes q ON q.work_id = w.id AND q.status != 'unparsed'
     LEFT JOIN zotero_items z ON z.library = w.zotero_library AND z.key = w.zotero_key
     GROUP BY w.id ORDER BY w.zotero_library IS NULL, w.zotero_library, w.zotero_key, w.id`).all() as Record<string, unknown>[];

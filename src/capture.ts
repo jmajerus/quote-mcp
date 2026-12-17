@@ -403,6 +403,35 @@ export function followReadingMatches(db: DB, actor = "import"): CalibreFold[] {
   return folds;
 }
 
+/**
+ * Gives a reading's work the UUID readings-mcp now has for it, when readings-mcp merged readings (an items-feed entry's
+ * former_uuids): a work made for a former UUID takes the reading's own UUID too, or, when the reading already has a
+ * work, is folded into it. Run before followReadingMatches, which then graduates the work as the reading's.
+ */
+export function followReadingAliases(db: DB, actor = "import"): { work: number; into: number; title: string; quotes: number }[] {
+  const rows = db.prepare(`SELECT r.reading_uuid AS uuid, lower(f.value) AS former FROM reading_items r, json_each(r.data, '$.former_uuids') f
+    WHERE json_type(r.data, '$.former_uuids') = 'array' ORDER BY r.reading_uuid, f.key`).all() as { uuid: string; former: string }[];
+  const folds: { work: number; into: number; title: string; quotes: number }[] = [];
+  db.transaction(() => {
+    for (const r of rows) {
+      const from = knownReadingWork(db, r.former);
+      if (from === undefined) continue;
+      const into = knownReadingWork(db, r.uuid);
+      if (into === undefined) {
+        db.prepare("INSERT OR IGNORE INTO work_origins (kind, ref, work_id) VALUES ('reading', ?, ?)").run(r.uuid.toLowerCase(), from);
+        continue;
+      }
+      if (into === from) continue;
+      const w = db.prepare("SELECT title, match FROM works WHERE id = ?").get(from) as { title: string; match: string };
+      const to = db.prepare("SELECT match, zotero_key FROM works WHERE id = ?").get(into) as { match: string; zotero_key: string | null };
+      const quotes = absorbWork(db, from, into, { stamp: now(), actor, was: w.match, is: to.match === "zotero" ? `zotero ${to.zotero_key}` : to.match,
+        reason: `readings-mcp merged reading ${r.former} into reading ${r.uuid}` });
+      folds.push({ work: from, into, title: w.title, quotes });
+    }
+  })();
+  return folds;
+}
+
 /** A reading as readings-mcp would name it, from the copy of its items feed and the store's work, for a quote saved transcribed. */
 function readingRef(db: DB, uuid: string): ReadingRef {
   const it = readingItem(db, uuid);

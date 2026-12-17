@@ -53,7 +53,7 @@ route is LAN only. The details are in readings-mcp's `src/anchors.ts`.
   - Errors: `no-reading` (passed on as corpus-mcp's `no-book`), `no-text` (with `reading`), and
     `ambiguous`, which lists `readings` (passed on as `books`).
 - **Anchors** are papers-mcp's fields, with `reading_uuid` in place of `zotero` and `attachment`, and
-  `paragraph`. They have no `zotero` field.
+  `paragraph` and `end_paragraph`, null for PDFs and headings. They have no `zotero` field.
 - **`POST /api/anchors`, `DELETE /api/anchors/<quote_id>`, `GET /api/anchors/changes?since=N`**
   work as papers-mcp's do. readings-mcp re-anchors on every refresh and every `pin_page_labels`.
 - **Reader pages**: `GET /admin/readings/<reading_uuid>/pages?start=&count=`, numbered from 1. This
@@ -68,6 +68,8 @@ route is LAN only. The details are in readings-mcp's `src/anchors.ts`.
   dropping it when a quote is deleted, and reading the pages around it.
 - **The import job:**
   - copies the items feed,
+  - moves a merged reading's work to its new UUID (the feed's `former_uuids`), or folds it into the
+    work the new reading already has,
   - folds in the works of readings filed since,
   - posts readings' anchors that failed,
   - follows readings-mcp's anchor changes, kept under `readings_anchor_log` and `readings_anchor_seq`.

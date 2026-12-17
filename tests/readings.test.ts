@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import http from "node:http";
-import { type AnchorChange, type CorpusClient, addQuote, followAnchors, followReadingMatches, retryAnchors } from "../src/capture.js";
+import { type AnchorChange, type CorpusClient, addQuote, followAnchors, followReadingAliases, followReadingMatches, retryAnchors } from "../src/capture.js";
 import { handleCorpusQuotes, readingQuotes } from "../src/corpus-api.js";
 import { deleteQuote } from "../src/edits.js";
 import type { DB } from "../src/db.js";
@@ -56,7 +56,7 @@ class FakeReadings {
     const text = page === endPage ? texts[page].slice(start, end) : `${texts[page].slice(start)} ${texts[endPage].slice(0, end)}`;
     return { reading_uuid: uuid, sha256: `sha-${uuid.slice(0, 4)}`, start_page: page, start_offset: start, end_page: endPage, end_offset: end,
       page_label: pdf ? String(82 + page) : null, end_page_label: pdf ? String(82 + endPage) : null, label_source: pdf ? "pinned" : "unpaginated",
-      section: this.sections[uuid] ?? null, paragraph: pdf ? null : page + 1,
+      section: this.sections[uuid] ?? null, paragraph: pdf ? null : page + 1, end_paragraph: pdf ? null : endPage + 1,
       prefix: texts[page].slice(Math.max(0, start - 40), start), suffix: texts[endPage].slice(end, end + 40), text };
   }
 
@@ -217,9 +217,16 @@ describe("add_quote for a reading", () => {
     expect(await addQuote(db, { work: `reading:${ARTICLE}`, text }, options())).toMatchObject({ saved: false, book: null, reading: { reading_uuid: ARTICLE } });
   });
 
-  it("cites a passage across paragraphs as a span, and by section when the reading has headings", async () => {
+  it("cites a passage across paragraphs as a span, follows its anchor there, and cites by section when the reading has headings", async () => {
     const across = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Metrics promise clarity. It was a quiet shift" }, options());
     expect(getQuote(db, idOf(across)).locator).toBe("para. 1–2");
+    expect(fake.anchors.get(idOf(across))).toMatchObject({ paragraph: 1, end_paragraph: 2 });
+    // The span is the anchor's own place, so the quote follows a re-anchor: a heading put above it moves it to the section.
+    fake.sections[ARTICLE] = "Introduction";
+    fake.changes = [{ seq: 1, quote_id: idOf(across), kind: "reanchored", status: "verified", anchor: fake.anchor(ARTICLE, 0, 0, 22, 1), at: "now" }];
+    expect(await followAnchors(db, readings())).toMatchObject({ relabelled: 1 });
+    expect(getQuote(db, idOf(across)).locator).toBe("sec. Introduction");
+    delete fake.sections[ARTICLE];
     fake.sections[ARTICLE] = "Part I › The Problem of Scale";
     const headed = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, options());
     expect(getQuote(db, idOf(headed)).locator).toBe("sec. The Problem of Scale");
@@ -273,6 +280,38 @@ describe("add_quote for a reading", () => {
     expect(holdingsCounts(db, PRIMARY).works.find((w) => w.work_id === after)).toMatchObject({ match: "zotero", former_work_ids: [before] });
     const more = await addQuote(db, { work: `quote:${before}`, text: "Metrics promise clarity." }, options());
     expect(workOf(idOf(more))).toBe(after);
+  });
+
+  it("follows readings readings-mcp merged: a former UUID's work takes the reading's UUID, or is folded into its work", async () => {
+    const NEW = "eeeeeeee-5555-4555-8555-555555555555";
+    const old = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, options());
+    const oldWork = workOf(idOf(old));
+    // readings-mcp merged ARTICLE into NEW: the feed lists NEW, with ARTICLE as a former UUID.
+    fake.readings[0] = { ...fake.readings[0], uuid: NEW };
+    const feed = fake.fetch;
+    fake.fetch = async (input, init) => {
+      const res = await feed(input, init);
+      if (!String(input).endsWith("/api/readings/items") || res.status !== 200) return res;
+      const body = (await res.json()) as { items: Record<string, unknown>[] };
+      return new Response(JSON.stringify({ ...body, items: body.items.map((i) => (i.reading_uuid === NEW ? { ...i, former_uuids: [ARTICLE.toUpperCase()] } : i)) }), { headers: res.headers });
+    };
+    fake.etag = '"merged"';
+    await refreshReadingItems(db, readings());
+    expect(followReadingAliases(db)).toEqual([]);
+    expect(holdingsCounts(db, PRIMARY).works.find((w) => w.work_id === oldWork)).toMatchObject({ reading_uuid: NEW });
+    // A quote saved by the new UUID joins the same work.
+    TEXTS[NEW] = TEXTS[ARTICLE];
+    const more = await addQuote(db, { work: `reading:${NEW}`, text: "Metrics promise clarity." }, options());
+    expect(workOf(idOf(more))).toBe(oldWork);
+
+    // A work made for the former UUID after the new one had its own is folded into it.
+    db.prepare("DELETE FROM work_origins WHERE kind = 'reading' AND ref = ?").run(ARTICLE);
+    const stray = db.prepare("INSERT INTO works (title, authors, match, created_at, updated_at) VALUES ('Stray', '[]', 'unmatched', 'now', 'now') RETURNING id").pluck().get() as number;
+    db.prepare("INSERT INTO work_origins (kind, ref, work_id) VALUES ('reading', ?, ?)").run(ARTICLE, stray);
+    db.prepare("UPDATE quotes SET work_id = ? WHERE id = ?").run(stray, idOf(old));
+    expect(followReadingAliases(db)).toMatchObject([{ work: stray, into: oldWork, quotes: 1 }]);
+    expect(workOf(idOf(old))).toBe(oldWork);
+    delete TEXTS[NEW];
   });
 
   it("graduates at save time when readings-mcp says the reading is filed before the import does", async () => {

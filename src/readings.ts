@@ -34,6 +34,8 @@ export interface ReadingRef {
 export interface ReadingItem {
   reading_uuid: string; key: string; zotero: ReadingZotero | null; citekey: string | null; citekey_source: "pinned" | "zotero" | "proposed" | null;
   title: string; format: string | null; coverage: string | null; excerpt_range: string | null; sha256: string; indexed_at: string;
+  /** The UUIDs of readings merged into this one (readings-mcp's aliases), as its holdings feed names them too. */
+  former_uuids?: string[];
 }
 
 /** readings-mcp's base URL from READINGS_BASE, or null when it's "off". */
