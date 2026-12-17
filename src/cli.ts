@@ -9,7 +9,7 @@ import { canonicalizeCitekeys, loadBiblioCatalogue } from "./bibkeys.js";
 import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, followReadingAliases, followReadingMatches, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
 import { holdingsConfig } from "./holdings-worklist.js";
 import { papersClient, papersConfig, refreshPaperItems } from "./papers.js";
-import { readingsClient, readingsConfig, refreshReadingItems } from "./readings.js";
+import { readingsClient, readingsConfig, refreshReadingCsl, refreshReadingItems } from "./readings.js";
 import { SCHEMA_VERSION, openDb, openExisting } from "./db.js";
 import { reviewProposal } from "./edits.js";
 import { ToolError } from "./common.js";
@@ -194,6 +194,13 @@ async function importCommand() {
     }
     for (const f of followReadingAliases(db)) console.log(`Work ${f.work} (${f.title}) was a reading readings-mcp merged into another: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into}, and quote:${f.work} still resolves.`);
     for (const f of followReadingMatches(db)) console.log(`Work ${f.work} (${f.title}) is a reading filed in Zotero now: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into} (${f.to}), and quote:${f.work} still resolves.`);
+    // The CSL items cite_quote cites unfiled readings by: corrected metadata, a citekey pinned since.
+    try {
+      const c = await refreshReadingCsl(db, client);
+      for (const f of c.failed) say(`readings-mcp's CSL for ${f}\n`);
+    } catch (error) {
+      say(`readings-mcp's CSL items not refreshed: ${(error as Error).message}\n`);
+    }
     try {
       const a = await retryAnchors(db, client);
       if (a.tried) console.log(`Anchors posted again to readings-mcp: ${a.stored} of ${a.tried}.`);

@@ -22,6 +22,21 @@ const CSL_TYPE: Record<string, string> = {
   tvBroadcast: "broadcast", videoRecording: "motion_picture", webpage: "webpage",
 };
 
+/** Zotero's item type for a CSL type. CSL types shared by several Zotero types use the most direct match; unknown types fall back to document. */
+export function zoteroItemType(cslType: string | null | undefined): string {
+  if (!cslType) return "document";
+  const ZOTERO_ITEM_TYPE: Record<string, string> = {
+    graphic: "artwork", document: "document", song: "audioRecording", bill: "bill", "post-weblog": "blogPost", book: "book",
+    chapter: "bookSection", legal_case: "case", software: "computerProgram", "paper-conference": "conferencePaper", dataset: "dataset",
+    "entry-dictionary": "dictionaryEntry", personal_communication: "letter", "entry-encyclopedia": "encyclopediaArticle",
+    motion_picture: "film", post: "forumPost", hearing: "hearing", interview: "interview", "article-journal": "journalArticle",
+    "article-magazine": "magazineArticle", manuscript: "manuscript", map: "map", "article-newspaper": "newspaperArticle",
+    patent: "patent", broadcast: "podcast", article: "preprint", speech: "presentation", report: "report", standard: "standard",
+    legislation: "statute", thesis: "thesis", webpage: "webpage",
+  };
+  return ZOTERO_ITEM_TYPE[cslType] ?? "document";
+}
+
 const WORK_LABEL: Record<string, string> = {
   book: "book", Book: "book", bookSection: "chapter", journalArticle: "journal article", magazineArticle: "magazine article",
   newspaperArticle: "newspaper article", webpage: "web page", blogPost: "blog post", conferencePaper: "conference paper",

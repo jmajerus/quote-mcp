@@ -14,7 +14,7 @@ import { syncLibrary } from "./sync.js";
 import { type ApiItem, ZoteroClient, needsKey, zoteroConfig } from "./zotero.js";
 import { PROMOTED, refreshSentences } from "./selection.js";
 import { type ItemRef, type PapersClient, anchorService, hasPaper, keepsAnchor } from "./papers.js";
-import { type ReadingRef, type ReadingsClient, readingByCitekey, readingFiledAs, readingItem, readingKey, readingRelation, readingUuid } from "./readings.js";
+import { type ReadingRef, type ReadingsClient, keepReadingCsl, readingByCitekey, readingFiledAs, readingItem, readingKey, readingRelation, readingUuid } from "./readings.js";
 
 /**
  * add_quote: a quote saved by an agent (docs/dev-briefs/holdings-and-quotes.md §2.1). For a work with a
@@ -827,6 +827,8 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (typeof saving !== "number" && !("takenOver" in saving)) return saving;
   const takenOver = typeof saving !== "number";
   const id = typeof saving === "number" ? saving : (saving.takenOver as number);
+  // A reading not yet in Zotero is cited by readings-mcp's CSL item: kept now, so cite_quote has it before the next import.
+  if (plan.reading && !plan.reading.zotero && o.readings) await keepCslOnce(db, o.readings, plan.reading.reading_uuid);
   let anchored = false;
   const warnings: string[] = [];
   if (plan.anchor && source) {
@@ -841,6 +843,12 @@ async function addQuoteOnce(db: DB, args: AddQuoteArgs, o: AddQuoteOptions): Pro
   if (alike.length) warnings.push(`Quote ${alike.join(" and quote ")} of this work begins with the same words.${origin === ORIGIN && !o.reader ? " To lengthen a saved quote rather than save another, pass its number as extends." : ""}`);
   return { saved: true, status: plan.status, anchored, warnings, book: plan.book, ...(plan.item ? { item: plan.item } : {}), ...(plan.reading ? { reading: plan.reading } : {}),
     ...(plan.position ? { position: plan.position } : {}), quote: getQuote(db, id) };
+}
+
+/** Keeps a reading's CSL item when none is kept yet; best effort, since the quote is saved and each import tries again. */
+async function keepCslOnce(db: DB, readings: ReadingsClient, uuid: string): Promise<void> {
+  if (db.prepare("SELECT 1 FROM reading_csl WHERE reading_uuid = ?").get(uuid)) return;
+  await keepReadingCsl(db, readings, uuid).catch(() => false);
 }
 
 /** What add_quote asks of an agent, beside the sentences around the quote. */

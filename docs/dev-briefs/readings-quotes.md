@@ -83,8 +83,10 @@ route is LAN only. The details are in readings-mcp's `src/anchors.ts`.
     `cite_passage` copies);
   - else `para. N` from `paragraph`, or `para. N–M` across paragraphs;
   - else none, flagged `unpaginated`.
-- **cite_quote** cites an unfiled reading's work by the citekey readings-mcp has for it (pinned,
-  from Zotero, or proposed), and warns while it's unfiled.
+- **cite_quote** cites an unfiled reading's work by readings-mcp's CSL item (`GET /api/csl?reading=`:
+  journal, pages, URL), under the citekey readings-mcp has for it (pinned, from Zotero, or proposed).
+  It warns while the reading is unfiled. The item is kept in `reading_csl` (schema 14), first when a
+  quote from the reading is saved, then again at each import. Without it, the work's own record is used.
 - **holdings-mcp's counts feed** gives an unfiled reading's work `reading_uuid`, so holdings-mcp can
   join it to its `reading:<uuid>` work. A filed reading's work is sent by its Zotero item, with
   `former_work_ids` after a fold, as before.
