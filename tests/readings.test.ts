@@ -252,6 +252,15 @@ describe("add_quote for a reading", () => {
     expect(citeQuote(db, id)).toMatchObject({ citekey: "doe2025metrics", csl: { id: "doe2025metrics" }, warnings: [expect.stringMatching(/the one readings-mcp has for the reading/)] });
   });
 
+  it("maps a readings-mcp preprint CSL item to Zotero preprint item_type", async () => {
+    fake.cslType = "article";
+    const r = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, options());
+    expect(citeQuote(db, idOf(r))).toMatchObject({
+      item_type: "preprint",
+      csl: { type: "article" },
+    });
+  });
+
   it("cites an unfiled reading's work from its own record when readings-mcp's CSL item isn't kept", async () => {
     const r = await addQuote(db, { work: `reading:${ARTICLE}`, text: "Then the numbers became the goal." }, { ...options(), readings: null });
     expect(citeQuote(db, idOf(r))).toMatchObject({ item_type: "webpage", citekey: "doe2025tyranny", csl: { id: "doe2025tyranny", type: "webpage", title: "The Tyranny of Metrics in Everyday Life" } });

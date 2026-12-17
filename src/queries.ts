@@ -1,6 +1,6 @@
 import { readSynset } from "./wordnet.js";
 import Database from "better-sqlite3";
-import { citedKey, citekeyOf, cslType, zoteroToCsl } from "./csl.js";
+import { citedKey, citekeyOf, cslType, zoteroItemType, zoteroToCsl } from "./csl.js";
 import type { DB } from "./db.js";
 import { RELATION_LABEL, RELATION_TYPE, SEARCH_RELATIONS, ToolError, ftsQuery, relatedIds, type SearchRelation } from "./common.js";
 import type { ApiItem } from "./zotero.js";
@@ -560,12 +560,6 @@ function readingOf(db: DB, workId: number): { key: string; citekey: string | nul
     csl: csl?.item && typeof csl.item === "object" ? csl.item : null };
 }
 
-/** The Zotero item type for a CSL type readings-mcp gives, for cite_quote's item_type; null when there's no plain match. */
-const CSL_ITEM_TYPES: Record<string, string> = {
-  "article-journal": "journalArticle", "article-magazine": "magazineArticle", "article-newspaper": "newspaperArticle", book: "book", chapter: "bookSection",
-  webpage: "webpage", "post-weblog": "blogPost", report: "report", thesis: "thesis", "paper-conference": "conferencePaper", document: "document",
-};
-
 /** The citekey readings-mcp has for a reading: pinned there, or a Zotero match's; else the one it proposes. */
 function readingCitekey(reading: { citekey: string | null; citekey_source: string | null } | null): { key: string; proposed: boolean } | null {
   const key = reading?.citekey?.trim();
@@ -633,8 +627,7 @@ export function citeQuote(db: DB, id: number) {
     // A reading's work is cited by readings-mcp's CSL item (journal, pages, URL), under the citekey it has now.
     if (reading?.csl) {
       csl = { ...reading.csl, id: key?.key ?? reading.csl.id ?? `work-${row.id}` };
-      const type = typeof reading.csl.type === "string" ? CSL_ITEM_TYPES[reading.csl.type] : undefined;
-      if (type && !z) itemTypeOverride = type;
+      if (!z) itemTypeOverride = zoteroItemType(typeof reading.csl.type === "string" ? reading.csl.type : null);
     } else csl = {
       id: key?.key ?? `work-${row.id}`, type: cslType(typeof row.item_type === "string" ? row.item_type : null), title: row.title,
       author: authors.map((a) => {
