@@ -1,6 +1,7 @@
 import type { DB } from "./db.js";
 import { getMeta, now, setMeta } from "./db.js";
 import { type CorpusClient, CorpusError, PAGES_TIMEOUT_MS, type SourcePage, type Verified } from "./capture.js";
+import { isReadingAnchor } from "./readings.js";
 
 /**
  * papers-mcp: the text of Zotero items' PDFs (papers-mcp's PLAN.md, stage 5). It answers the same API as corpus-mcp
@@ -32,12 +33,20 @@ export function papersConfig(env: NodeJS.ProcessEnv = process.env): { baseUrl: s
   return base.toLowerCase() === "off" ? null : { baseUrl: base.replace(/\/+$/, "") };
 }
 
-/** Whether an anchor is papers-mcp's (it names a Zotero item) rather than corpus-mcp's (a Calibre book). */
+/**
+ * Whether an anchor is papers-mcp's (it names a Zotero item) rather than corpus-mcp's (a Calibre book). A readings-mcp
+ * anchor names its reading (reading_uuid) and is never papers-mcp's, even should it carry a zotero object.
+ */
 export const isPaperAnchor = (anchor: unknown): boolean =>
-  typeof anchor === "object" && anchor !== null && typeof (anchor as { zotero?: unknown }).zotero === "object" && (anchor as { zotero?: unknown }).zotero !== null;
+  typeof anchor === "object" && anchor !== null && !isReadingAnchor(anchor)
+  && typeof (anchor as { zotero?: unknown }).zotero === "object" && (anchor as { zotero?: unknown }).zotero !== null;
 
-/** Whether this client keeps this anchor: papers-mcp a paper's, corpus-mcp any other. */
-export const keepsAnchor = (client: CorpusClient, anchor: unknown): boolean => (client.kind === "papers") === isPaperAnchor(anchor);
+/** The service that keeps an anchor: readings-mcp a reading's, papers-mcp a paper's, corpus-mcp any other. */
+export type AnchorService = "corpus" | "papers" | "readings";
+export const anchorService = (anchor: unknown): AnchorService => (isReadingAnchor(anchor) ? "readings" : isPaperAnchor(anchor) ? "papers" : "corpus");
+
+/** Whether this client keeps this anchor: readings-mcp a reading's, papers-mcp a paper's, corpus-mcp any other. */
+export const keepsAnchor = (client: CorpusClient, anchor: unknown): boolean => (client.kind ?? "corpus") === anchorService(anchor);
 
 /** papers-mcp's client, with its items feed. */
 export interface PapersClient extends CorpusClient {

@@ -6,9 +6,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUSINESS_AND_LITERATURE, addAuthors, authorFills, mirrorItems } from "./authors.js";
 import { canonicalizeCitekeys, loadBiblioCatalogue } from "./bibkeys.js";
-import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
+import { corpusClient, corpusConfig, fillChapterLocators, fillPageLocators, fillPlaceLocators, followAnchors, followReadingAliases, followReadingMatches, importCorpusQuotes, refreshCalibreBooks, retryAnchors, storeWriter, zoteroRefresher } from "./capture.js";
 import { holdingsConfig } from "./holdings-worklist.js";
 import { papersClient, papersConfig, refreshPaperItems } from "./papers.js";
+import { readingsClient, readingsConfig, refreshReadingItems } from "./readings.js";
 import { SCHEMA_VERSION, openDb, openExisting } from "./db.js";
 import { reviewProposal } from "./edits.js";
 import { ToolError } from "./common.js";
@@ -180,16 +181,39 @@ async function importCommand() {
       say(`papers-mcp's anchors not followed: ${(error as Error).message}\n`);
     }
   }
+  const readings = readingsConfig();
+  if (readings) {
+    const client = readingsClient(readings);
+    // The items feed apart from the anchors, as papers-mcp's is. Readings filed since are folded in whether or not the
+    // feed changed: the Zotero item may reach the mirror a sync after readings-mcp linked it.
+    try {
+      const r = await refreshReadingItems(db, client);
+      if (!r.unchanged) console.log(`Readings in readings-mcp: ${r.items}.`);
+    } catch (error) {
+      say(`readings-mcp's items not refreshed: ${(error as Error).message}\n`);
+    }
+    for (const f of followReadingAliases(db)) console.log(`Work ${f.work} (${f.title}) was a reading readings-mcp merged into another: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into}, and quote:${f.work} still resolves.`);
+    for (const f of followReadingMatches(db)) console.log(`Work ${f.work} (${f.title}) is a reading filed in Zotero now: its ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into} (${f.to}), and quote:${f.work} still resolves.`);
+    try {
+      const a = await retryAnchors(db, client);
+      if (a.tried) console.log(`Anchors posted again to readings-mcp: ${a.stored} of ${a.tried}.`);
+      const f = await followAnchors(db, client);
+      if (f.read) console.log(`Anchor changes from readings-mcp: ${f.read} (changes ${f.from}–${f.to}); ${f.lost} no longer found, ${f.found} found again, ${f.updated} anchors updated, ${f.relabelled} places changed.`);
+    } catch (error) {
+      say(`readings-mcp's anchors not followed: ${(error as Error).message}\n`);
+    }
+  }
   const publish = snapshotOptions();
   if (publish) console.log(snapshotLine(buildSnapshot(db, publish, snapshotFile())));
 }
 
-/** add_quote's writes: a writable connection to the store, corpus-mcp and papers-mcp to check quotes against, and the primary library. */
+/** add_quote's writes: a writable connection to the store, corpus-mcp, papers-mcp, and readings-mcp to check quotes against, and the primary library. */
 function capture() {
   const corpus = corpusConfig();
   const papers = papersConfig();
+  const readings = readingsConfig();
   const writer = storeWriter(process.env.QUOTE_DB ?? "data/quotes.db");
-  return { writer, corpus: corpus ? corpusClient(corpus) : null, papers: papers ? papersClient(papers) : null, primary: process.env.QUOTE_ZOTERO_LIBRARY || null, refreshZotero: zoteroRefresher(writer) };
+  return { writer, corpus: corpus ? corpusClient(corpus) : null, papers: papers ? papersClient(papers) : null, readings: readings ? readingsClient(readings) : null, primary: process.env.QUOTE_ZOTERO_LIBRARY || null, refreshZotero: zoteroRefresher(writer) };
 }
 
 function exportCommand() {

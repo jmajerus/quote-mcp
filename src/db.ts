@@ -18,7 +18,7 @@ import { refreshSentences } from "./selection.js";
 
 export type DB = Database.Database;
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /**
  * The quotes table. A locator is a printed page, a Kindle location, or, for a source with no printed pages (an
@@ -68,6 +68,12 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS paper_items (
   library TEXT NOT NULL, key TEXT NOT NULL COLLATE NOCASE, data TEXT NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY (library, key)
 );
+-- 13: the readings readings-mcp has indexed (its GET /api/readings/items), with the Zotero item each is filed as ("same")
+-- or is an excerpt of ("excerpt_of"), which add_quote checks readings against (src/readings.ts).
+CREATE TABLE IF NOT EXISTS reading_items (
+  reading_uuid TEXT PRIMARY KEY COLLATE NOCASE, zotero_library TEXT, zotero_key TEXT COLLATE NOCASE, relation TEXT, data TEXT NOT NULL, fetched_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reading_items_zotero ON reading_items (zotero_library, zotero_key);
 
 CREATE TABLE IF NOT EXISTS schemes (
   id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, label TEXT NOT NULL, description TEXT, created_at TEXT NOT NULL

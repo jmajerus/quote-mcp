@@ -736,6 +736,12 @@ describe("EPUB chapters and works not in Zotero", () => {
     expect(structuralLocator("Ninety-Ten: Odd")).toEqual({ kind: "section", value: "Ninety-Ten: Odd" });
     expect(structuralLocator("7.\u200b2 The Chinese Panopticon")).toEqual({ kind: "section", value: "7.2" });
     expect(structuralLocator(null)).toBeNull();
+    // A title that is a file name is no place to cite (Sibley's PDF outline, readings-mcp): the heading above it is, or nothing.
+    expect(structuralLocator("On Political Obligation and Civil Disobedience › tmp.1613509527.pdf.fH3ur")).toEqual({ kind: "section", value: "On Political Obligation and Civil Disobedience" });
+    expect(structuralLocator("tmp.1613509527.pdf.fH3ur")).toBeNull();
+    expect(structuralLocator("Sibley 1965.pdf")).toBeNull();
+    expect(structuralLocator("A › ~$tmp_draft › 3 Scope")).toEqual({ kind: "chapter", value: "3" });
+    expect(structuralLocator("Reading the .pdf files")).toEqual({ kind: "section", value: "Reading the .pdf files" });
     expect(parseLocator("sec. Introduction")).toEqual({ kind: "section", value: "Introduction" });
     expect(parseLocator("§ 4")).toEqual({ kind: "section", value: "4" });
     expect(parseLocator("para. 12")).toEqual({ kind: "paragraph", value: "12" });

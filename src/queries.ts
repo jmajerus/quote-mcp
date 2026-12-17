@@ -63,6 +63,8 @@ function zoteroData(db: DB, library: string | null, key: string | null) {
  *   corpus-mcp has matched to the item but not yet folded into it here.
  * - calibre:<uuid> (or the bare UUID), or a Calibre book id such as main:42: the work quoted from that book, and the
  *   work of the Zotero item corpus-mcp matched the book to.
+ * - reading:<uuid>: the work quoted from that reading, and the work of the Zotero item readings-mcp links it to (the
+ *   item it's filed as, or for an excerpt, its shelf book: that book's quotes from other sources come too).
  */
 export function worksForKey(db: DB, work: string): number[] | null {
   const k = work.trim();
@@ -83,8 +85,13 @@ export function worksForKey(db: DB, work: string): number[] | null {
         WHERE o.kind = 'calibre' AND json_extract(c.data, '$.zotero.library') = ? AND json_extract(c.data, '$.zotero.key') = ? COLLATE NOCASE`,
       library, key, `${library}:${key}`, library, key);
   }
+  // A reading's works: its own, wherever it was folded since, and its Zotero item's, by the copy of readings-mcp's items feed.
+  const byReading = (uuid: string) => ids(`SELECT work_id FROM work_origins WHERE kind = 'reading' AND ref = ? COLLATE NOCASE
+    UNION SELECT w.id FROM works w JOIN reading_items r ON w.zotero_library = r.zotero_library AND w.zotero_key = r.zotero_key WHERE r.reading_uuid = ?`, uuid, uuid);
+  const reading = /^reading:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(k);
+  if (reading) return byReading(reading[1]);
   const uuid = /^(?:calibre:)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(k);
-  if (uuid) return [...new Set(byBooks([uuid[1]]))];
+  if (uuid) return [...new Set([...byBooks([uuid[1]]), ...(k.startsWith("calibre:") ? [] : byReading(uuid[1]))])];
   // A Calibre book id, as corpus-mcp gives it: <library>:<number>.
   // One no book here has is left to the other matches: a citekey can look like one ("smith:2020").
   if (/^[a-z][\w-]*:\d+$/i.test(k)) {
@@ -197,10 +204,11 @@ function sectionNumber(title: string, parts = false): string | null {
  * The locator for a place in a source with no printed pages, from its section path (outline titles joined with
  * " › "): the deepest numbered title's number, as a section ("sec. 7.2", "Section 3", "Part II") or a chapter
  * ("chap. 7", "Chapter IV", "Seven - …"); or, when no title is numbered, the deepest title as a section
- * ("sec. Introduction"). Null for no section. docs/dev-briefs/unpaginated-locators.md §6.3.
+ * ("sec. Introduction"). Null for no section. Titles that are file names (isFileNameTitle) are no place to cite and
+ * are passed over. docs/dev-briefs/unpaginated-locators.md §6.3.
  */
 export function structuralLocator(section: string | null | undefined): Structural | null {
-  const titles = titlesOf(section);
+  const titles = titlesOf(section).filter((t) => !isFileNameTitle(t));
   if (!titles.length) return null;
   for (let i = titles.length - 1; i >= 0; i--) {
     const sec = sectionNumber(titles[i], i === titles.length - 1);
@@ -209,6 +217,20 @@ export function structuralLocator(section: string | null | undefined): Structura
     if (chap) return { kind: "chapter", value: chap };
   }
   return { kind: "section", value: titles.at(-1)!.replace(/[\s.:;,]+$/, "").slice(0, 200) };
+}
+
+const FILE_EXT = "pdf|docx?|odt|rtf|txt|tex|indd|qxd|epub|mobi|html?|ps";
+
+/**
+ * Whether an outline title is a file name rather than a heading: "Sibley 1965.pdf", or a temp file a publishing
+ * pipeline left behind, such as "tmp.1613509527.pdf.fH3ur". Such a title is no place to cite. Kept identical to
+ * readings-mcp's (its src/locators.ts), whose cite_passage copies structuralLocator.
+ */
+export function isFileNameTitle(title: string): boolean {
+  const t = title.trim();
+  if (new RegExp(`\\.(${FILE_EXT})$`, "i").test(t)) return true;
+  if (/\s/.test(t)) return false;
+  return /^~?\$?tmp[._-]/i.test(t) || new RegExp(`\\.(${FILE_EXT})\\.`, "i").test(t);
 }
 
 /** A section path's titles, without the invisible break hints EPUB titles carry (see chapterLocator). */
@@ -521,6 +543,21 @@ export function calibreBookOf(db: DB, workId: number, quoteId?: number): { calib
   return { calibre_uuid: uuid, book: saved && String(saved.calibre_uuid).toLowerCase() === uuid.toLowerCase() ? saved : null };
 }
 
+/** The reading a work not in Zotero was made for (src/capture.ts), as readings-mcp's items feed last listed it. */
+function readingOf(db: DB, workId: number): { key: string; citekey: string | null; citekey_source: string | null } | null {
+  const uuid = db.prepare("SELECT ref FROM work_origins WHERE kind = 'reading' AND work_id = ? LIMIT 1").pluck().get(workId) as string | undefined;
+  if (!uuid) return null;
+  const kept = db.prepare("SELECT data FROM reading_items WHERE reading_uuid = ?").pluck().get(uuid) as string | undefined;
+  const item = kept ? (JSON.parse(kept) as { citekey?: string | null; citekey_source?: string | null }) : {};
+  return { key: `reading:${uuid.toLowerCase()}`, citekey: item.citekey ?? null, citekey_source: item.citekey_source ?? null };
+}
+
+/** The citekey readings-mcp has for a reading: pinned there, or a Zotero match's; else the one it proposes. */
+function readingCitekey(reading: { citekey: string | null; citekey_source: string | null } | null): { key: string; proposed: boolean } | null {
+  const key = reading?.citekey?.trim();
+  return key ? { key, proposed: reading!.citekey_source === "proposed" } : null;
+}
+
 /** The citekey corpus-mcp has for a Calibre book: Calibre's, one pinned there, or a Zotero match's; else the one it proposes. */
 function calibreCitekey(book: Record<string, unknown> | null): { key: string; proposed: boolean } | null {
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -575,22 +612,28 @@ export function citeQuote(db: DB, id: number) {
     // Only works imported from the old site have its record; a work add_quote made has Calibre's or the store's.
     const legacy = db.prepare("SELECT 1 FROM work_origins WHERE kind = 'drupal' AND work_id = ? LIMIT 1").pluck().get(row.id) !== undefined;
     const calibre = calibreBookOf(db, row.id as number, id);
-    const key = calibreCitekey(calibre?.book ?? null);
+    const reading = calibre ? null : readingOf(db, row.id as number);
+    const key = calibre ? calibreCitekey(calibre.book ?? null) : readingCitekey(reading);
     const authors = json<string[]>(row.authors as string, []);
     csl = {
       id: key?.key ?? `work-${row.id}`, type: cslType(typeof row.item_type === "string" ? row.item_type : null), title: row.title,
       author: authors.map((a) => {
-        if (calibre) return calibreAuthor(a);
+        if (calibre || reading) return calibreAuthor(a);
         const [family, given] = a.split(/,\s*/, 2);
         return given ? { family, given } : { literal: a };
       }),
       ...(row.year ? { issued: { "date-parts": [[Number(row.year)]] } } : {}), ...(row.isbn ? { ISBN: row.isbn } : {}),
     };
     citekey = key?.key ?? null;
-    const record = legacy ? "the old site's record" : calibre ? "the Calibre book's metadata" : "this store's record of the work";
-    const file = calibre ? ` corpus-mcp's cite_passage (book ${String(calibre.book?.book_id ?? calibre.calibre_uuid)}) has the data to file it with.` : "";
+    const record = legacy ? "the old site's record" : calibre ? "the Calibre book's metadata" : reading ? "the reading's metadata" : "this store's record of the work";
+    const file = calibre ? ` corpus-mcp's cite_passage (book ${String(calibre.book?.book_id ?? calibre.calibre_uuid)}) has the data to file it with.`
+      : reading ? ` readings-mcp's cite_passage (${reading.key}) has the data to file it with.` : "";
     if (row.match === "ambiguous") {
       warnings.push(`Several Zotero items could be this work (different editions); \`editions\` has each one's citekey and CSL. Cite the edition the page number belongs to; csl here is ${record}.`);
+    } else if (reading && key && !key.proposed) {
+      warnings.push(`This work isn't filed in Zotero yet. The citekey is the one readings-mcp has for the reading, and csl is ${record}, until the work is filed.${file}`);
+    } else if (reading && key) {
+      warnings.push(`This work isn't filed in Zotero yet. The citekey is the one readings-mcp proposes for the reading, which it gets when filed; until then it won't be in your bibliography. csl is ${record}.${file}`);
     } else if (key && !key.proposed) {
       warnings.push(`This work isn't filed in Zotero yet. The citekey is the one corpus-mcp has for its Calibre book, and csl is ${record}, until the work is filed.${file}`);
     } else if (key) {
@@ -606,8 +649,11 @@ export function citeQuote(db: DB, id: number) {
   else if (!q.locator) warnings.push("The quote has no page or location.");
   if (q.status === "unparsed") warnings.push("This quote hasn't been split from its note yet; check its text before using it.");
   if (q.flags.includes("anchor_lost")) {
-    // A paper's anchor names its Zotero item (papers-mcp); any other is a Calibre book's (corpus-mcp).
-    warnings.push(currentAnchor(db, id)?.zotero
+    // A reading's anchor names its reading (readings-mcp); a paper's its Zotero item (papers-mcp); any other is a Calibre book's (corpus-mcp).
+    const lost = currentAnchor(db, id);
+    warnings.push(typeof lost?.reading_uuid === "string"
+      ? "The reading's file has changed and readings-mcp no longer finds these words in it. The quote was checked when saved; check it against the reading as it is now before quoting."
+      : lost?.zotero
       ? "The paper's PDF has changed and papers-mcp no longer finds these words in it. The quote was checked when saved; check it against the current PDF before quoting."
       : "The Calibre book's file has changed and corpus-mcp no longer finds these words in it. The quote was checked when saved; check it against the current edition before quoting.");
   }

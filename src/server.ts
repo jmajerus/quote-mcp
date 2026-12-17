@@ -1,4 +1,4 @@
-import { ADJUST_PATH, handleAdjust, handleCorpusQuotes, handlePublicStatus } from "./corpus-api.js";
+import { ADJUST_PATH, type Reader, handleAdjust, handleCorpusQuotes, handlePublicStatus } from "./corpus-api.js";
 import { handleHoldingsCounts } from "./holdings.js";
 import type { Capture } from "./mcp.js";
 import { AccessError, authorizeRequest, requestAccessConfig, type RequestAccessConfig } from './http-access.js';
@@ -278,17 +278,18 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         else handleHoldingsCounts(db, req, res, process.env.QUOTE_ZOTERO_LIBRARY || undefined);
         return;
       }
-      if (url.pathname === "/api/corpus/quotes" || url.pathname === "/api/papers/quotes" || url.pathname === "/api/papers/public") {
-        // For corpus-mcp's and papers-mcp's readers and admin pages on the LAN, not for a browser behind Access.
+      const readerQuotes = /^\/api\/(corpus|papers|readings)\/quotes$/.exec(url.pathname);
+      if (readerQuotes || url.pathname === "/api/papers/public" || url.pathname === "/api/readings/public") {
+        // For corpus-mcp's, papers-mcp's, and readings-mcp's readers and admin pages on the LAN, not for a browser behind Access.
         if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
-        else if (url.pathname === "/api/papers/public") await handlePublicStatus(db, options.snapshot, req, res, url);
-        else await handleCorpusQuotes(db, options.capture, req, res, url, url.pathname === "/api/papers/quotes" ? "papers" : "corpus", options.snapshot);
+        else if (!readerQuotes) await handlePublicStatus(db, options.snapshot, req, res, url);
+        else await handleCorpusQuotes(db, options.capture, req, res, url, readerQuotes[1] as Reader, options.snapshot);
         return;
       }
       const adjusting = ADJUST_PATH.exec(url.pathname);
       if (adjusting) {
         if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
-        else await handleAdjust(options.capture, req, res, adjusting[1] as "corpus" | "papers", Number(adjusting[2]));
+        else await handleAdjust(options.capture, req, res, adjusting[1] as Reader, Number(adjusting[2]));
         return;
       }
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
