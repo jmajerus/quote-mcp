@@ -7,6 +7,7 @@ import type { Capture } from "./mcp.js";
 import { visible } from "./public.js";
 import type { Published } from "./published.js";
 import { locatorText } from "./queries.js";
+import { readingKey, readingUuid } from "./readings.js";
 import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
 
 /**
@@ -28,7 +29,7 @@ import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
  *            | { error: "page-mismatch", message, given, found, book } | { error, message };
  *          502 { error: "corpus-unavailable" } when verify couldn't be reached
  *
- *   POST /api/corpus/quotes/<id>/adjust  { text, was, at?, request_id?, by? }    (and /api/papers/quotes/<id>/adjust)
+ *   POST /api/corpus/quotes/<id>/adjust  { text, was, at?, request_id?, by? }    (and /api/papers/… and /api/readings/…)
  *        Moves the ends of a saved quote, as a person does by dragging its highlight's handles (src/adjust.ts). text is
  *        the words between the new ends; was, the words highlighted before; at, the new ends as the reader counts them:
  *        { start_page, start_offset, end_page, end_offset }, pages from 1.
@@ -46,9 +47,19 @@ import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
  *        import), and papers-mcp is named in the quote's history. 400 when the work isn't a Zotero item; 503
  *        { error: "papers-off" } when papers-mcp is off here.
  *
- * Whether the public site shows each quote, for papers-mcp's admin Quotes page (every anchored quote at once):
+ * The same for readings-mcp's reader (src/readings.ts), keyed by reading:
  *
- *   POST /api/papers/public  { ids: [917, 912, …] }    (GET /api/papers/public?ids=917,912 for a short list)
+ *   GET  /api/readings/quotes?reading=reading:<uuid>
+ *        → { reading, quotes: [the same fields] }: the quotes checked against the reading, by the reading readings-mcp
+ *          named when the quote was saved, or the reading its anchor names now. An excerpt's quotes belong to its shelf
+ *          book's work, and are listed here by the reading all the same.
+ *   POST /api/readings/quotes  the same body and answers as POST /api/papers/quotes, and the work must be a reading
+ *        (reading:<uuid>). It's checked by readings-mcp whatever the copy of its items feed says. 400 when the work isn't a
+ *        reading; 503 { error: "readings-off" } when readings-mcp is off here.
+ *
+ * Whether the public site shows each quote, for papers-mcp's and readings-mcp's admin Quotes pages (every anchored quote at once):
+ *
+ *   POST /api/papers/public  { ids: [917, 912, …] }    (GET /api/papers/public?ids=917,912 for a short list; /api/readings/public is the same)
  *        → { site, site_built_at, quotes: [{ quote_id, shown, held, promoted }] }
  *        site is the public snapshot's level: "quotes" (words shown), "catalogue" (works listed, no words), or "none"
  *        (no site, or no snapshot built yet); site_built_at is when the snapshot was built, or null. shown is whether
@@ -57,7 +68,7 @@ import { HELD_SQL, type Held, PROMOTED } from "./selection.js";
  *        and unparsed, a quote the import couldn't read), or null; a shown quote with a held reason, or an unshown
  *        one with none, changes at the next rebuild. promoted is whether a person promoted it (src/selection.ts), now. An id with no quote here is left out of quotes.
  *
- * GET /api/corpus/quotes and GET /api/papers/quotes give the same { shown, held, promoted } as public on each quote,
+ * GET /api/corpus/quotes, GET /api/papers/quotes, and GET /api/readings/quotes give the same { shown, held, promoted } as public on each quote,
  * and public_site and public_site_built_at (site and site_built_at above) beside quotes.
  */
 
@@ -83,6 +94,12 @@ export function paperQuotes(db: DB, library: string, key: string) {
   const quotes = readerQuotes(db, `((json_extract(o.raw, '$.item.library') = @library AND json_extract(o.raw, '$.item.key') = @key)
     OR (json_extract(o.raw, '$.anchor.zotero.library') = @library AND json_extract(o.raw, '$.anchor.zotero.key') = @key))`, { library, key });
   return { item: { library, key }, quotes };
+}
+
+/** The quotes checked against one reading at readings-mcp, by the reading they were saved with or their anchor names. */
+export function readingQuotes(db: DB, uuid: string) {
+  const quotes = readerQuotes(db, `(lower(json_extract(o.raw, '$.reading.reading_uuid')) = @uuid OR lower(json_extract(o.raw, '$.anchor.reading_uuid')) = @uuid)`, { uuid: uuid.toLowerCase() });
+  return { reading: readingKey(uuid), quotes };
 }
 
 /** The reader's fields for the quotes whose agent or corpus origin matches `where`, with each one's newest anchor. */
@@ -152,7 +169,7 @@ function statusIds(value: unknown, query = false): number[] {
   return list as number[];
 }
 
-/** Answers /api/papers/public; the caller has checked the request came over the LAN. */
+/** Answers /api/papers/public and /api/readings/public; the caller has checked the request came over the LAN. */
 export async function handlePublicStatus(db: DB, snapshot: (() => Promise<Published | null>) | undefined, req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
   try {
     let ids: number[];
@@ -218,10 +235,18 @@ function quoteArgs(body: unknown): AddQuoteArgs & { by?: string } {
     comment: str(b.comment), tags: b.tags as string[] | undefined, request_id: str(b.request_id), by: str(b.by)?.trim() || undefined };
 }
 
-/** Answers /api/corpus/quotes, or with `reader` "papers" /api/papers/quotes; the caller has checked the request came over the LAN. */
-export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, url: URL, reader: "corpus" | "papers" = "corpus",
+/** The service whose Reader a request comes from. */
+export type Reader = "corpus" | "papers" | "readings";
+
+/** Answers /api/corpus/quotes, or with `reader` "papers" /api/papers/quotes and "readings" /api/readings/quotes; the caller has checked the request came over the LAN. */
+export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, url: URL, reader: Reader = "corpus",
   snapshot?: () => Promise<Published | null>): Promise<void> {
   try {
+    if (req.method === "GET" && reader === "readings") {
+      const uuid = readingUuid(url.searchParams.get("reading") ?? "");
+      if (!uuid) return send(res, 400, { error: "bad-request", message: "Send ?reading=reading:<uuid>." });
+      return send(res, 200, await withPublic(db, readingQuotes(db, uuid), snapshot));
+    }
     if (req.method === "GET" && reader === "papers") {
       const m = /^(?:zotero:)?((?:users|groups)\/\d+)\/([A-Z0-9]{8})$/i.exec(url.searchParams.get("item")?.trim() ?? "");
       if (!m) return send(res, 400, { error: "bad-request", message: "Send ?item=zotero:<library>/<key>, such as zotero:users/1/ABCD2345." });
@@ -238,10 +263,11 @@ export async function handleCorpusQuotes(db: DB, capture: Capture | undefined, r
     }
     if (!capture) return send(res, 503, { error: "no-capture", message: "Saving quotes isn't set up on this server." });
     if (reader === "papers" && !capture.papers) return send(res, 503, { error: "papers-off", message: "papers-mcp is off here (PAPERS_BASE), so a paper's words can't be checked." });
+    if (reader === "readings" && !capture.readings) return send(res, 503, { error: "readings-off", message: "readings-mcp is off here (READINGS_BASE), so a reading's words can't be checked." });
     if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { error: "bad-request", message: "Send application/json." });
     const { by, ...args } = quoteArgs(await readJson(req));
-    const answer = await addQuote(capture.writer(), args, { corpus: capture.corpus, papers: capture.papers, primary: capture.primary, refreshZotero: capture.refreshZotero,
-      actor: readerActor(reader, by), ...(reader === "papers" ? { papersReader: true } : {}),
+    const answer = await addQuote(capture.writer(), args, { corpus: capture.corpus, papers: capture.papers, readings: capture.readings, primary: capture.primary,
+      refreshZotero: capture.refreshZotero, actor: readerActor(reader, by), ...(reader === "papers" ? { papersReader: true } : reader === "readings" ? { readingsReader: true } : {}),
       // A selection in a reader is a person's: stamped as one, by the person the reader names ("LAN" when it has none).
       reader: true, caller: { by: by && by.toLowerCase() !== "lan" ? by : "lan" } });
     return send(res, answer.saved ? 201 : 200, answer);
@@ -255,17 +281,17 @@ function sendError(res: http.ServerResponse, error: unknown): void {
   if (!(error instanceof ToolError)) throw error;
   const code = String(error.data?.error ?? "not-saved");
   // data.message, when there is one, is the message without what the answer carries as data (the closest passages).
-  send(res, code === "bad-request" ? 400 : code === "corpus-unavailable" ? 502 : code === "papers-off" ? 503 : 422, { ...error.data, error: code, message: (error.data?.message as string | undefined) ?? error.message });
+  send(res, code === "bad-request" ? 400 : code === "corpus-unavailable" ? 502 : code === "papers-off" || code === "readings-off" ? 503 : 422, { ...error.data, error: code, message: (error.data?.message as string | undefined) ?? error.message });
 }
 
 /** Who a reader's request is from, for the history: the service, and the person it names. */
-const readerActor = (reader: "corpus" | "papers", by: string | undefined) => `${reader}-mcp${by ? `:${by}` : ""}`;
+const readerActor = (reader: Reader, by: string | undefined) => `${reader}-mcp${by ? `:${by}` : ""}`;
 
 /** The path of a reader's request to move a quote's ends: which reader, and the quote. */
-export const ADJUST_PATH = /^\/api\/(corpus|papers)\/quotes\/(\d{1,15})\/adjust$/;
+export const ADJUST_PATH = /^\/api\/(corpus|papers|readings)\/quotes\/(\d{1,15})\/adjust$/;
 
-/** Answers POST /api/corpus/quotes/<id>/adjust, and papers'; the caller has checked the request came over the LAN. */
-export async function handleAdjust(capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, reader: "corpus" | "papers", id: number): Promise<void> {
+/** Answers POST /api/corpus/quotes/<id>/adjust, and papers' and readings'; the caller has checked the request came over the LAN. */
+export async function handleAdjust(capture: Capture | undefined, req: http.IncomingMessage, res: http.ServerResponse, reader: Reader, id: number): Promise<void> {
   try {
     if (req.method !== "POST") {
       res.writeHead(405, { allow: "POST", "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Method not allowed." }));
@@ -284,7 +310,7 @@ export async function handleAdjust(capture: Capture | undefined, req: http.Incom
       throw bad("at is { start_page, start_offset, end_page, end_offset }, pages from 1.");
     }
     const answer = await adjustQuote(capture.writer(), { id, text, was, at: at as Ends | undefined, request_id: str(b.request_id) },
-      { corpus: capture.corpus, papers: capture.papers, actor: readerActor(reader, str(b.by)?.trim()) });
+      { corpus: capture.corpus, papers: capture.papers, readings: capture.readings, actor: readerActor(reader, str(b.by)?.trim()) });
     send(res, 200, answer);
   } catch (error) {
     sendError(res, error);

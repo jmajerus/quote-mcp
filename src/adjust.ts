@@ -4,13 +4,14 @@ import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { applyFields } from "./edits.js";
 import { gradeOfFlags } from "./parse.js";
-import { type PapersClient, isPaperAnchor } from "./papers.js";
+import { type PapersClient, anchorService } from "./papers.js";
+import type { ReadingsClient } from "./readings.js";
 import { chapterLocator, currentAnchor, getQuote, locatorText } from "./queries.js";
 import { lettersOf } from "./text.js";
 
 /**
- * Moving the ends of a saved quote, as a person does by dragging its highlight's handles in a Reader (corpus-mcp's and
- * papers-mcp's, through POST /api/corpus/quotes/<id>/adjust and /api/papers/…). The new words are checked against the
+ * Moving the ends of a saved quote, as a person does by dragging its highlight's handles in a Reader (corpus-mcp's,
+ * papers-mcp's, and readings-mcp's, through POST /api/corpus/quotes/<id>/adjust, /api/papers/…, and /api/readings/…). The new words are checked against the
  * book or paper as any add_quote's are, and the quote takes them, their place, and their anchor; its number, tags,
  * comment, and promotion stay, and its history keeps the words it had. A person's alone to do, and for any quote,
  * whoever saved it: an agent only lengthens one it saved (add_quote's extends). Moving the ends marks the quote edited,
@@ -32,7 +33,7 @@ export interface AdjustArgs {
   request_id?: string;
 }
 
-export interface AdjustOptions { corpus: CorpusClient | null; papers?: PapersClient | null; actor: string }
+export interface AdjustOptions { corpus: CorpusClient | null; papers?: PapersClient | null; readings?: ReadingsClient | null; actor: string }
 
 /**
  * Why a quote's ends can't be moved, as words after "because"; null when they can. `raw` is the origin that keeps its
@@ -89,14 +90,18 @@ export async function adjustQuote(db: DB, args: AdjustArgs, o: AdjustOptions): P
   const changed: () => never = () => refuse(`Quote ${id} changed after this page was loaded. Reload the page and try again.`, "changed");
   if (lettersOf(args.was) !== lettersOf(old.text as string)) changed();
 
-  const paper = isPaperAnchor(old);
-  const source = paper ? o.papers : o.corpus;
-  if (!source) throw new ToolError(`${paper ? "papers-mcp" : "corpus-mcp"} is off here, so the new words can't be checked. Quote ${id} is unchanged.`, { error: paper ? "papers-off" : "corpus-unavailable" });
+  const service = anchorService(old);
+  const source = service === "papers" ? o.papers : service === "readings" ? o.readings : o.corpus;
+  if (!source) {
+    throw new ToolError(`${service}-mcp is off here, so the new words can't be checked. Quote ${id} is unchanged.`,
+      { error: service === "papers" ? "papers-off" : service === "readings" ? "readings-off" : "corpus-unavailable" });
+  }
   const plan = await planQuote(db, { work: () => q.work_id, book: anchorBook(old), label: `quote ${id}` }, withReading(text, old.text as string, q.text),
     { label: undefined, hint: args.at?.start_page ?? (typeof old.start_page === "number" ? old.start_page + 1 : undefined), checkLabel: false, checkFile: false }, source);
   const anchor = plan.anchor;
   if (plan.status !== "verified" || !anchor) return refuse(`The new words couldn't be checked against the book or paper (${plan.note.replace(/\.$/, "")}).`, "not-adjustable");
-  if (paper && anchor.attachment !== old.attachment) refuse("The new words were found in another of the paper's PDFs.", "elsewhere");
+  if (service === "papers" && anchor.attachment !== old.attachment) refuse("The new words were found in another of the paper's PDFs.", "elsewhere");
+  if (service === "readings" && anchor.reading_uuid !== old.reading_uuid) refuse("The new words were found in another reading.", "elsewhere");
   const found = { start_page: Number(anchor.start_page) + 1, start_offset: anchor.start_offset, end_page: Number(anchor.end_page) + 1, end_offset: anchor.end_offset } as Ends;
   if (args.at && !overlap(args.at, found)) {
     refuse("These words also appear somewhere else nearby, and the check found them there. Move either end by a few words, and save again.", "elsewhere");
