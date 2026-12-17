@@ -104,23 +104,51 @@ export function locatorText(kind: string, value: string | null): string | null {
 }
 
 const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
-  "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
+  "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS_WORDS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+/** A number written in words, one to ninety-nine: "seven", "Twenty-Two", "thirty one". Null for anything else. */
+function wordNumber(words: string): number | null {
+  const m = /^([a-z]+)(?:[-\s]+([a-z]+))?$/i.exec(words.trim());
+  if (!m) return null;
+  const first = m[1].toLowerCase(), second = m[2]?.toLowerCase();
+  const tens = TENS_WORDS.indexOf(first);
+  if (tens >= 0) {
+    if (!second) return (tens + 2) * 10;
+    const unit = NUMBER_WORDS.indexOf(second);
+    return unit >= 0 && unit < 9 ? (tens + 2) * 10 + unit + 1 : null;
+  }
+  const n = NUMBER_WORDS.indexOf(first);
+  return n >= 0 && !second ? n + 1 : null;
+}
+
+/**
+ * A named number ("Chapter 7.2", "Chapter IV", "Chapter Twenty-Two", "Part One"): digits as they are, roman
+ * numerals in capitals, words as digits. Words may run to two ("Chapter Twenty Two"); when two don't make a
+ * number, the first alone may ("Chapter Twenty Questions" is 20). Null when it isn't a number.
+ */
+function namedNumber(n: string): string | null {
+  if (/^\d/.test(n)) return n;
+  if (/^[ivxlc]+$/i.test(n)) return n.toUpperCase();
+  const words = wordNumber(n) ?? wordNumber(n.split(/[-\s]+/)[0]);
+  return words === null ? null : String(words);
+}
+
+/** What follows "Chapter", "Section" or "Part": a number in digits, roman numerals, or up to two words. */
+const NAMED_NUMBER = String.raw`(\d+(?:\.\d+)*|[ivxlc]+(?=$|[\s.:,;–—-])|[a-z]+(?:[-\s][a-z]+)?)`;
+
+const CHAPTER_NAMED = new RegExp(String.raw`^(?:chapter|chap\.?|ch\.?)\s+${NAMED_NUMBER}(?=$|[\s.:,;–—-])`, "i");
 
 /** A chapter's number in one outline title: "7.2 Watching", "Chapter 1: If We Succeed", "CHAPTER SEVEN", "Chapter IV". */
 function chapterNumber(title: string): string | null {
   const t = title.trim();
-  const named = /^(?:chapter|chap\.?|ch\.?)\s+(\d+(?:\.\d+)*|[ivxlc]+|[a-z]+)(?=$|[\s.:,;–—-])/i.exec(t);
-  if (named) {
-    const n = named[1];
-    if (/^\d/.test(n)) return n;
-    const word = NUMBER_WORDS.indexOf(n.toLowerCase());
-    if (word >= 0) return String(word + 1);
-    return /^[ivxlc]+$/i.test(n) ? n.toUpperCase() : null;
-  }
-  // A number word leads the title, set off by a dash or colon: "Seven - Reconciliation", "Three: Breathing".
-  const spelled = /^([a-z]+)\s*[-–—:]\s+\S/i.exec(t);
-  const word = spelled ? NUMBER_WORDS.indexOf(spelled[1].toLowerCase()) : -1;
-  if (word >= 0) return String(word + 1);
+  const named = CHAPTER_NAMED.exec(t);
+  if (named) return namedNumber(named[1]);
+  // A number in words leads the title, set off by a dash or colon: "Seven - Reconciliation", "Three: Breathing",
+  // "Twenty-Two: The Mother's Contribution to Society".
+  const spelled = /^([a-z]+(?:[-\s][a-z]+)?)\s*[-–—:]\s+\S/i.exec(t);
+  const word = spelled ? wordNumber(spelled[1]) : null;
+  if (word !== null) return String(word);
   // A bare number leads the title: "7.2 Watching", "1. If We Succeed". A year ("1984") isn't a chapter.
   const bare = /^(\d{1,3}(?:\.\d+)*)\.?(?=$|[\s:–—-])/.exec(t);
   return bare ? bare[1] : null;
@@ -149,8 +177,8 @@ export type LocatorKind = "page" | "kindle" | "chapter" | "section" | "paragraph
 /** A place in a source's outline, for a source with no printed pages: a chapter, or a section (numbered or titled). */
 export interface Structural { kind: "chapter" | "section"; value: string }
 
-const SECTION_NAMED = /^(?:section|sect?\.|§+)\s*(\d+(?:\.\d+)*|[ivxlc]+|[a-z]+)(?=$|[\s.:,;–—-])/i;
-const PART_NAMED = /^(?:part|pt\.)\s*(\d+(?:\.\d+)*|[ivxlc]+|[a-z]+)(?=$|[\s.:,;–—-])/i;
+const SECTION_NAMED = new RegExp(String.raw`^(?:section|sect?\.|§+)\s*${NAMED_NUMBER}(?=$|[\s.:,;–—-])`, "i");
+const PART_NAMED = new RegExp(String.raw`^(?:part|pt\.)\s*${NAMED_NUMBER}(?=$|[\s.:,;–—-])`, "i");
 
 /**
  * A section's number in one outline title: "7.2 Watching", "Section 3", "§ 4"; with parts, "Part II" too (a part
@@ -159,13 +187,7 @@ const PART_NAMED = /^(?:part|pt\.)\s*(\d+(?:\.\d+)*|[ivxlc]+|[a-z]+)(?=$|[\s.:,;
 function sectionNumber(title: string, parts = false): string | null {
   const t = title.trim();
   const named = SECTION_NAMED.exec(t) ?? (parts ? PART_NAMED.exec(t) : null);
-  if (named) {
-    const n = named[1];
-    if (/^\d/.test(n)) return n;
-    const word = NUMBER_WORDS.indexOf(n.toLowerCase());
-    if (word >= 0) return String(word + 1);
-    return /^[ivxlc]+$/i.test(n) ? n.toUpperCase() : null;
-  }
+  if (named) return namedNumber(named[1]);
   // A dotted number leads the title: "7.2 Watching", "2.3.1 Scope". A chapter of its own ("Chapter 7.2") stays a chapter.
   const dotted = /^(\d{1,3}(?:\.\d+)+)\.?(?=$|[\s:–—-])/.exec(t);
   return dotted && !/^(?:chapter|chap\.?|ch\.?)\s/i.test(t) ? dotted[1] : null;

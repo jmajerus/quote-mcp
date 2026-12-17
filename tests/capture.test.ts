@@ -722,6 +722,18 @@ describe("EPUB chapters and works not in Zotero", () => {
     expect(structuralLocator("Part One › Section 3 Scope")).toEqual({ kind: "section", value: "3" });
     expect(structuralLocator("Part One › Introduction")).toEqual({ kind: "section", value: "Introduction" });
     expect(structuralLocator("Seven - Reconciliation")).toEqual({ kind: "chapter", value: "7" });
+    // Numbers in words past twenty, hyphenated or not (Winnicott on the Child, quote 986).
+    expect(structuralLocator("Part Three › Twenty-Two: The Mother’s Contribution to Society")).toEqual({ kind: "chapter", value: "22" });
+    expect(structuralLocator("Thirty One - Endings")).toEqual({ kind: "chapter", value: "31" });
+    expect(structuralLocator("Chapter Twenty-Two")).toEqual({ kind: "chapter", value: "22" });
+    expect(structuralLocator("Chapter Twenty Questions")).toEqual({ kind: "chapter", value: "20" });
+    expect(structuralLocator("Chapter Seven Reconciliation")).toEqual({ kind: "chapter", value: "7" });
+    expect(structuralLocator("Section Forty")).toEqual({ kind: "section", value: "40" });
+    expect(structuralLocator("Part Twenty-One")).toEqual({ kind: "section", value: "21" });
+    // Words that aren't a number stay a title.
+    expect(structuralLocator("One Day in the Life")).toEqual({ kind: "section", value: "One Day in the Life" });
+    expect(structuralLocator("Twenty Questions: A Game")).toEqual({ kind: "section", value: "Twenty Questions: A Game" });
+    expect(structuralLocator("Ninety-Ten: Odd")).toEqual({ kind: "section", value: "Ninety-Ten: Odd" });
     expect(structuralLocator("7.\u200b2 The Chinese Panopticon")).toEqual({ kind: "section", value: "7.2" });
     expect(structuralLocator(null)).toBeNull();
     expect(parseLocator("sec. Introduction")).toEqual({ kind: "section", value: "Introduction" });
