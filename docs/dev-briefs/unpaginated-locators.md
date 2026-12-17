@@ -3,7 +3,7 @@
 **Status: accepted 2026-12-16 with revisions (rollout reordered so `label_source` ships first; Tier 1
 auto-detection measured before it is enabled; only `pinned`/`pdf` labels override a caller's page;
 pinned-later reconciliation for caller-supplied pages). Coordinated from the quote-mcp session; see §10 for
-who builds what. Nothing is built yet.**
+who builds what. Phases 0–4 are built and deployed; Phase 3 finished 2026-12-17 (§9c).**
 
 Many ebooks in the library have no citable printed page numbers — not only native EPUB and MOBI files,
 but also PDFs converted from EPUBs (Calibre `ebook-convert`, Pandoc, WeasyPrint, browser print-to-PDF),
@@ -610,6 +610,23 @@ The dry run (corpus-mcp PR #70, read-only against the live index, all 570 `file`
    (a flags-only transition in `relabel()`); deployed before Tier 1 is enabled.
 5. **papers-mcp** adopts the new pdf-text release's `decideLabels` (its 17 `inferred` PDFs are re-judged
    by the stricter bar), after its own dry run of what would change.
+
+## 9c. Phase 3 results (2026-12-17)
+
+- **corpus-mcp** (PR #71, pdf-text 1.3.0) deployed with no change to existing books; then
+  `labels-backfill --apply` over the 570 `file` PDFs (19 minutes, none failed). Books now: `unpaginated`
+  1094 (+450), `inferred` 97, `file` 23 (19 stay, 3 below the bar, 1 hint), `pdf` 249, `pinned` 2. The anchor
+  feed went 304 → 354: 44 `unpaginated` and 6 `inferred`, as the dry run said.
+- **papers-mcp** (PR #17, pdf-text 1.3.0) deployed: 41 PDFs re-decided, one moved `inferred` → `file`
+  (Faden_Kass_2013, 3 pages, 2 of 3 folios, no anchors). No anchor changed; the feed stayed at 18.
+- **quote-mcp**, after its next import: `unverified_page` 34 → 0. 31 quotes on Tier 1 books kept their
+  chap./sec. locator with the flag cleared (grade B → A); 3 on inferred books moved from sec. to p. N (970,
+  972, 974). The other 3 inferred-book quotes (977–979, *Chemistry: Atoms First*) and the two-up PDF's 916
+  and 917 got their printed pages from agents' proposals, accepted by the owner, so they are a person's
+  locator and later relabels leave them alone.
+- Found on the way: an outline title with a number in words past twenty ("Twenty-Two: …") fell back to the
+  whole title as a section, and "Chapter Twenty-Two" read as chap. 20; fixed in quote-mcp 4e1cdba. Only
+  quote 986 had it, already corrected by hand.
 
 ## 9a. Known gap: two-up PDFs
 
