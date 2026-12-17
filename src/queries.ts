@@ -204,10 +204,11 @@ function sectionNumber(title: string, parts = false): string | null {
  * The locator for a place in a source with no printed pages, from its section path (outline titles joined with
  * " › "): the deepest numbered title's number, as a section ("sec. 7.2", "Section 3", "Part II") or a chapter
  * ("chap. 7", "Chapter IV", "Seven - …"); or, when no title is numbered, the deepest title as a section
- * ("sec. Introduction"). Null for no section. docs/dev-briefs/unpaginated-locators.md §6.3.
+ * ("sec. Introduction"). Null for no section. Titles that are file names (isFileNameTitle) are no place to cite and
+ * are passed over. docs/dev-briefs/unpaginated-locators.md §6.3.
  */
 export function structuralLocator(section: string | null | undefined): Structural | null {
-  const titles = titlesOf(section);
+  const titles = titlesOf(section).filter((t) => !isFileNameTitle(t));
   if (!titles.length) return null;
   for (let i = titles.length - 1; i >= 0; i--) {
     const sec = sectionNumber(titles[i], i === titles.length - 1);
@@ -216,6 +217,20 @@ export function structuralLocator(section: string | null | undefined): Structura
     if (chap) return { kind: "chapter", value: chap };
   }
   return { kind: "section", value: titles.at(-1)!.replace(/[\s.:;,]+$/, "").slice(0, 200) };
+}
+
+const FILE_EXT = "pdf|docx?|odt|rtf|txt|tex|indd|qxd|epub|mobi|html?|ps";
+
+/**
+ * Whether an outline title is a file name rather than a heading: "Sibley 1965.pdf", or a temp file a publishing
+ * pipeline left behind, such as "tmp.1613509527.pdf.fH3ur". Such a title is no place to cite. Kept identical to
+ * readings-mcp's (its src/locators.ts), whose cite_passage copies structuralLocator.
+ */
+export function isFileNameTitle(title: string): boolean {
+  const t = title.trim();
+  if (new RegExp(`\\.(${FILE_EXT})$`, "i").test(t)) return true;
+  if (/\s/.test(t)) return false;
+  return /^~?\$?tmp[._-]/i.test(t) || new RegExp(`\\.(${FILE_EXT})\\.`, "i").test(t);
 }
 
 /** A section path's titles, without the invisible break hints EPUB titles carry (see chapterLocator). */
