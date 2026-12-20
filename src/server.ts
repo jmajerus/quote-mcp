@@ -19,23 +19,22 @@ import type { Published } from "./published.js";
 import type { SiteView } from "./published-sqlite.js";
 import type { TermSyncStatus } from "./terminology.js";
 import { type ConceptSet, currentSets } from "./sets.js";
-import { isSitePath, renderSite } from "./site.js";
+import { isSitePath, renderSite, withPreviewBanner } from "./site.js";
 import { VERSION, createServer } from "./mcp.js";
 import { ToolError, overview } from "./queries.js";
 import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transcribeAudio } from "./dictate.js";
 import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
-import { adminRedirect, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
+import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
 
 /**
  * Streamable HTTP at /mcp (stateless: a fresh server per request, JSON responses), the admin pages at
  * /admin, a read-only JSON API at /api (src/api.ts), the concept map's static files at /map/ when
- * QUOTE_MAP_DIR is set (src/map.ts), a preview of the public site at / when QUOTE_PUBLIC is set
- * (src/site.ts, read from the public snapshot), and /health. Proxied/public-host requests now require a verified Access JWT
+ * QUOTE_MAP_DIR is set (src/map.ts), and /health. / says this is the private server and links to the rest: the public site is never shown here. Proxied/public-host requests now require a verified Access JWT
  * for the MCP or admin audience; direct LAN access and the separate public snapshot listener remain available.
  *
- * servePublic is a second listener, for a hostname with no Access in front of it, for those who don't
- * publish to a Worker. It serves the public snapshot and the map and nothing else: no store, so it can
- * show only what was published.
+ * servePublic is a second listener, off unless QUOTE_PUBLIC_PORT is set: the LAN's preview of what the Worker
+ * shows (src/site.ts), or the site itself, behind a hostname of its own, for those who don't publish to a Worker. It serves the public snapshot and the map and nothing else: no store, so it can show only what
+ * was published.
  */
 
 export interface ServeOptions {
@@ -47,7 +46,7 @@ export interface ServeOptions {
   mapDir?: string;
   /** The concept sets (src/sets.ts), for the API and the MCP tools. */
   sets?: ConceptSet[];
-  /** The public snapshot, reread when it's rebuilt; without it (QUOTE_PUBLIC=none), / redirects to /admin. */
+  /** The public snapshot, reread when it's rebuilt; without it (QUOTE_PUBLIC=none) there's no preview. */
   snapshot?: () => Promise<Published | null>;
   /** What the snapshot shows, for the admin pages' public labels (src/published-sqlite.ts snapshotSite). */
   site?: () => SiteView | null;
@@ -61,6 +60,9 @@ export interface ServeOptions {
   capture?: Capture;
   /** The same server on HTTPS, so a browser can use a microphone. Absent, only HTTP is served. */
   tls?: { cert: Buffer; key: Buffer; port: number };
+  /** The preview's port, when it's on, and the public site's address, for the links at /. */
+  previewPort?: number;
+  publicUrl?: string;
 }
 
 
@@ -111,6 +113,8 @@ async function sitePage(options: ServeOptions, req: http.IncomingMessage, res: h
     if (!(error instanceof ToolError)) throw error;
     html = null;
   }
+  // With a replica in D1 the Worker is the public site, so this is only a preview of it.
+  if (html !== null && options.replica && options.replica().phase !== "off") html = withPreviewBanner(html);
   if (html === null) res.writeHead(404, { "content-type": "text/plain" }).end("Not found");
   else res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", "x-content-type-options": "nosniff" }).end(req.method === "HEAD" ? undefined : html);
   return true;
@@ -266,10 +270,12 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         return;
       }
       if (favicon(req, res, url)) return;
-      if (await sitePage(options, req, res, url)) return;
-      if (await linkingDoc(options, req, res, url)) return;
       if (url.pathname === "/") {
-        res.writeHead(302, { location: "/admin" }).end();
+        // The preview is plain HTTP on the LAN, so it's no use to a browser that came through Access.
+        const host = new URL(`http://${req.headers.host}`).hostname;
+        const preview = via === "lan" && options.previewPort ? `http://${host}:${options.previewPort}/` : undefined;
+        const html = privateHome({ maps: !!options.mapDir, preview, publicUrl: options.publicUrl });
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(req.method === "HEAD" ? undefined : html);
         return;
       }
       if (url.pathname === "/api/holdings/counts") {
@@ -390,17 +396,16 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
   }
   const setCount = currentSets(db, options.sets).length;
   const sets = setCount ? ` with ${setCount} concept set${setCount === 1 ? "" : "s"}` : "";
-  const site = options.snapshot ? ", the public site's preview at /" : "";
-  const what = `/mcp, /admin, /api${sets}${options.mapDir ? `, /map/ from ${options.mapDir}` : ""}${site}`;
+  const what = `/mcp, /admin, /api${sets}${options.mapDir ? `, /map/ from ${options.mapDir}` : ""}`;
   const started = listen(server, options.port, options.host, what);
   if (secure && options.tls) return listen(secure, options.tls.port, options.host, `https ${what}`).then(() => started);
   return started;
 }
 
-/** The public listener: the public site and the map's API from the snapshot, and the map; 404 for everything else. */
+/** The preview listener: the public site and the map's API from the snapshot, and the map; 404 for everything else. */
 export function servePublic(options: ServeOptions): Promise<http.Server> {
   const { snapshot } = options;
-  if (!snapshot) throw new Error("A public port needs QUOTE_PUBLIC (catalogue or quotes).");
+  if (!snapshot) throw new Error("A preview of the public site needs QUOTE_PUBLIC (catalogue or quotes).");
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -423,7 +428,7 @@ export function servePublic(options: ServeOptions): Promise<http.Server> {
       if (!res.headersSent) res.writeHead(500).end();
     }
   });
-  return listen(server, options.port, options.host, `public, from the snapshot: /${options.mapDir ? ", /map/" : ""}, /api/graph, /api/concepts, /api/sets, /site.json`);
+  return listen(server, options.port, options.host, `the public site's preview, from the snapshot: /${options.mapDir ? ", /map/" : ""}, /api/graph, /api/concepts, /api/sets, /site.json`);
 }
 
 export async function serveStdio(db: DB, sets: ConceptSet[] = [], capture?: Capture): Promise<void> {

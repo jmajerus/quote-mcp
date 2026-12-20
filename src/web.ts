@@ -39,6 +39,19 @@ ${nav.map(([k, label, href]) => `<a href="${href}"${k === section ? ' aria-curre
 </nav></div></header><main>${body}</main></body></html>`;
 }
 
+/** The private server's front page: what it is, and links. It shows nothing from the store. */
+export function privateHome(o: { maps: boolean; preview?: string; publicUrl?: string }): string {
+  const links: [string, string, string][] = [["/admin", "Admin pages", "quotes, capture, concepts, and worklists"]];
+  if (o.maps) links.push(["/map/", "Concept maps", ""]);
+  if (o.preview) links.push([o.preview, "Preview of the public site", "on the LAN"]);
+  if (o.publicUrl) links.push([o.publicUrl, "The public site", "a separate site, with no sign-in"]);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quote MCP: private server</title><link rel="icon" type="image/png" href="/favicon.png"><style>${CSS}</style></head><body>
+<header class="topbar"><div class="topbar-inner"><span class="brand">Quote MCP</span></div></header><main><h1>Private server</h1>
+<p>Nothing here is public. MCP clients connect at <code>/mcp</code>.</p>
+<ul>${links.map(([href, label, about]) => `<li><a href="${esc(href)}">${label}</a>${about ? ` <span class="note">${about}</span>` : ""}</li>`).join("")}</ul></main></body></html>`;
+}
+
 function zoteroLink(library: string | null, key: string | null): string {
   if (!library || !key) return "";
   const lib = library.startsWith("groups/") ? `groups/${library.split("/")[1]}` : "library";

@@ -198,7 +198,7 @@ if [ ! -f "$QUOTE_DB" ] || [ -f "$first_import" ]; then
 else
   ${asQuote("migrate --backup /var/lib/quote-mcp/pre-migrate.db")}
 fi
-# The public site's preview reads a snapshot that imports rebuild; build it now so a new build's pages show at once
+# The public site's preview (QUOTE_PUBLIC_PORT) reads a snapshot that imports rebuild; build it now so a new build's pages show at once
 # (nothing, when vocab/site.md doesn't make the site public).
 ${asQuote("publish --dry-run --if-public")}
 if [ ! -s /var/lib/quote-mcp/tls/cert.pem ] || [ ! -s /var/lib/quote-mcp/tls/key.pem ]; then

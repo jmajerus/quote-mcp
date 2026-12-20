@@ -2,7 +2,7 @@ import fs from "node:fs";
 import Database from "better-sqlite3";
 import { Published, type SnapshotStore } from "./published.js";
 
-/** The public snapshot read with better-sqlite3, for the LAN preview, the public port, and tests. */
+/** The public snapshot read with better-sqlite3, for the LAN preview and tests. */
 
 export function sqliteStore(db: Database.Database): SnapshotStore {
   return {

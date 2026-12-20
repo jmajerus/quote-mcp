@@ -25,7 +25,7 @@ import { d1ConfigFrom, d1Http } from "./d1-http.js";
 import { openReplicaState, pending, startDrain, tick } from "./drain.js";
 import { replicaScript } from "./replica.js";
 import { type ConceptSet, listSets, loadSets } from "./sets.js";
-import { configReport, siteSetting } from "./settings.js";
+import { configReport, publicPort, siteSetting } from "./settings.js";
 import { rematchWorks } from "./rematch.js";
 import { HELD_SQL, promote, publicChooser } from "./selection.js";
 import { repairQuotes, repairReport } from "./repair.js";
@@ -74,8 +74,8 @@ import { ZoteroClient, zoteroConfig } from "./zotero.js";
  *   quote-mcp stats
  *   quote-mcp config                    Each setting, where it came from, and what each feature still needs.
  *   quote-mcp serve                     MCP over HTTP at /mcp, the admin pages, the JSON API at /api, the
- *                                       concept map at /map/, and the public site's preview at / (QUOTE_HOST,
- *                                       QUOTE_PORT, QUOTE_MAP_DIR, QUOTE_PUBLIC, QUOTE_PUBLIC_PORT).
+ *                                       concept map at /map/ (QUOTE_HOST, QUOTE_PORT, QUOTE_MAP_DIR); and, with
+ *                                       QUOTE_PUBLIC_PORT set, a preview of the public site on that port.
  *   quote-mcp publish --dry-run        (--if-public: nothing when the site isn't public) Builds the public snapshot (QUOTE_SNAPSHOT, by default public.db beside
  *                                       the store), which the preview reads; an import also builds it.
  *   quote-mcp publish --sql <file>     The same, and a SQL file that loads it into a local D1 for the Worker.
@@ -358,6 +358,9 @@ function configCommand() {
 }
 
 async function serveCommand() {
+  const settings = loadSiteSettings(introFile());
+  const previewPort = publicPort(process.env, settings) ?? undefined;
+  const publicUrl = siteSetting("QUOTE_PUBLIC_URL", process.env, settings) || undefined;
   const conceptSets = sets();
   const snapshot = level() === "none" ? undefined : snapshotReader(snapshotFile());
   const site = level() === "none" ? undefined : snapshotSite(snapshotFile());
@@ -374,9 +377,9 @@ async function serveCommand() {
     }
   };
   const terms = startTermSync({ file: process.env.QUOTE_DB ?? "data/quotes.db", sets: conceptSets, onApplied: rebuild });
-  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, capture: capture(), tls: tlsListener(), holdings: holdingsConfig() ?? undefined };
+  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, capture: capture(), tls: tlsListener(), previewPort, publicUrl, holdings: holdingsConfig() ?? undefined };
   await serveHttp(openReadOnly(), options);
-  if (process.env.QUOTE_PUBLIC_PORT) await servePublic({ ...options, port: Number(process.env.QUOTE_PUBLIC_PORT) });
+  if (previewPort !== undefined) await servePublic({ ...options, port: previewPort });
 }
 
 /** HTTPS for the same server, when a certificate is configured. A missing file leaves HTTP running. */

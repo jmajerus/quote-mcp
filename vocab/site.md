@@ -2,6 +2,7 @@
 public: quotes
 notes: none
 holdings: https://holdings.majerus.us
+url: https://quotes.majerus.us
 ---
 # A commonplace book
 

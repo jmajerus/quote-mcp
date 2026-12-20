@@ -363,6 +363,11 @@ function decoded(part: string): string {
   }
 }
 
+/** A page as the LAN's preview shows it, with a banner so it isn't taken for the published site. */
+export function withPreviewBanner(html: string): string {
+  return html.replace("<body>", () => '<body><div style="background:var(--warn-bg);border-bottom:1px solid var(--border);padding:8px 16px;text-align:center;font-size:0.9rem">Preview: the LAN copy of the public site.</div>');
+}
+
 /** The HTML for a public path, or null when there's no such page; a ToolError for a concept, set, or work that isn't there. */
 export async function renderSite(p: Published, pathname: string, params = new URLSearchParams()): Promise<string | null> {
   if (pathname === "/") return frontPage(p);

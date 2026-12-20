@@ -174,15 +174,13 @@ describe("one collection", () => {
 });
 
 describe("serving the public site", () => {
-  it("serves the front page at / on the LAN and the public port", async () => {
-    const { lan, pub } = await start({});
-    for (const base of [lan, pub]) {
-      const res = await fetch(`${base}/`);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("cache-control")).toBe("public, max-age=60");
-      expect(await res.text()).toContain("<h1>Work quotes</h1>");
-    }
-    expect((await fetch(`${lan}/concepts/%E0`)).status).toBe(404);
+  it("serves the front page at / on the public port", async () => {
+    const { pub } = await start({});
+    const res = await fetch(`${pub}/`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(await res.text()).toContain("<h1>Work quotes</h1>");
+    expect((await fetch(`${pub}/concepts/%E0`)).status).toBe(404);
     expect((await fetch(`${pub}/concepts/nothing`)).status).toBe(404);
     expect((await fetch(`${pub}/`, { method: "POST" })).status).toBe(405);
   });
@@ -209,13 +207,21 @@ describe("serving the public site", () => {
     expect((await fetch(`${lan}/admin`)).status).toBe(200);
   });
 
-  it("serves site.json and the key list on the LAN and the public port", async () => {
-    const { lan, pub } = await start({});
-    for (const base of [lan, pub]) {
-      const site = await (await fetch(`${base}/site.json`)).json();
-      expect(site).toEqual({ version: 1, name: "Work quotes", kind: "quotes", url: base, level: "catalogue", citekeys: "/api/public/citekeys" });
-      expect(await (await fetch(`${base}/api/public/citekeys`)).json()).toEqual({ citekeys: { davenport1999mobbing: `/works/${workId("Mobbing")}` }, zotero_keys: { "users/1/MOBB0001": `/works/${workId("Mobbing")}` } });
-    }
+  it("never shows the public site on the private port, where / says it's private and links to the rest", async () => {
+    const { lan } = await start({});
+    const html = await (await fetch(`${lan}/`, { redirect: "manual" })).text();
+    expect(html).toContain("<h1>Private server</h1>");
+    expect(html).toContain('href="/admin"');
+    expect(html).not.toContain("Work quotes");
+    expect(html).not.toContain("Preview");
+    for (const p of [...pages().slice(1), "/site.json", "/api/public/citekeys"]) expect((await fetch(`${lan}${p}`)).status, p).toBe(404);
+  });
+
+  it("serves site.json and the key list on the public port", async () => {
+    const { pub } = await start({});
+    const site = await (await fetch(`${pub}/site.json`)).json();
+    expect(site).toEqual({ version: 1, name: "Work quotes", kind: "quotes", url: pub, level: "catalogue", citekeys: "/api/public/citekeys" });
+    expect(await (await fetch(`${pub}/api/public/citekeys`)).json()).toEqual({ citekeys: { davenport1999mobbing: `/works/${workId("Mobbing")}` }, zotero_keys: { "users/1/MOBB0001": `/works/${workId("Mobbing")}` } });
     const proxied = await (await fetch(`${pub}/site.json`, { headers: { "x-forwarded-proto": "https", "x-forwarded-host": "quotes.example.org" } })).json();
     expect(proxied.url).toBe("https://quotes.example.org");
     // Cacheable, and revalidated against the snapshot's hash.
@@ -223,13 +229,28 @@ describe("serving the public site", () => {
     expect(first.headers.get("cache-control")).toBe("public, max-age=60");
     const etag = first.headers.get("etag")!;
     expect(etag).toMatch(/^W\/"[0-9a-f]{20}"$/);
-    expect((await fetch(`${lan}/site.json`, { headers: { "if-none-match": etag } })).status).toBe(304);
+    expect((await fetch(`${pub}/site.json`, { headers: { "if-none-match": etag } })).status).toBe(304);
   });
 
-  it("redirects / to /admin with no public site, and refuses a public port", async () => {
+  it("links / to the preview and the public site, and marks the preview only when the Worker is the site", async () => {
+    const published = await site();
+    const status = (phase: "off" | "ok") => () => ({ phase, pending: 0, shipped_at: null, error: null, at: null });
+    const base = { host: "127.0.0.1", port: 0, mapDir, sets: SETS, snapshot: async () => published, previewPort: 8001, publicUrl: "https://quotes.example.org" };
+    const at = (s: http.Server) => `http://127.0.0.1:${(s.address() as import("node:net").AddressInfo).port}/`;
+    const home = await serveHttp(db, base);
+    const worker = await servePublic({ ...base, replica: status("ok") });
+    const alone = await servePublic({ ...base, replica: status("off") });
+    servers.push(home, worker, alone);
+    const html = await (await fetch(at(home))).text();
+    expect(html).toContain('href="http://127.0.0.1:8001/"');
+    expect(html).toContain('href="https://quotes.example.org"');
+    expect(await (await fetch(at(worker))).text()).toContain("Preview: the LAN copy");
+    expect(await (await fetch(at(alone))).text()).not.toContain("Preview: the LAN copy");
+  });
+
+  it("is private at / with no public site too, and refuses a preview", async () => {
     const { lan } = await start(null, false);
-    const res = await fetch(`${lan}/`, { redirect: "manual" });
-    expect(res.status).toBe(302);
+    expect(await (await fetch(`${lan}/`)).text()).toContain("<h1>Private server</h1>");
     expect((await fetch(`${lan}/concepts`)).status).toBe(404);
     expect(() => servePublic({ host: "127.0.0.1", port: 0 })).toThrow(/QUOTE_PUBLIC/);
   });

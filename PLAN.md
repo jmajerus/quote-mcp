@@ -466,12 +466,11 @@ server has public pages, off unless they're turned on.
   is `none` (the default) or `all`, and with `all` a note whose Zotero note
   is also tagged `private` stays private. It takes effect only at the
   `quotes` level, where a work's page shows its notes beside its quotes.
-- **Front page at `/`.** On the LAN, `http://quote-mcp.localdomain:8000/` is
-  the public front page (it redirects to `/admin` today); `/admin`, `/mcp`,
-  and `/map/` stay where they are. With `QUOTE_PUBLIC=none`, `/` still
-  redirects to `/admin`.
-- **A public-only port** (to be re-based on the snapshot; see "Hosting the
-  public site" below). `QUOTE_PUBLIC_PORT` starts a second listener that
+- **Front page.** An `-mcp` hostname is private and never shows the public
+  site (decided 2026-12-20; until then port 8000 previewed it at `/`). On
+  port 8000, `/` says it's the private server and links to the rest.
+- **A public-only port.** `QUOTE_PUBLIC_PORT` (`off` by
+  default; 8001 for a LAN preview) is a second listener that
   serves only the public pages, the public API, `/map/`, and `/site.json`;
   everything else is 404 there whatever the request. The server enforces
   what's public, not the proxy, so a wrong tunnel or Access rule can't expose
@@ -597,8 +596,8 @@ serves and never writes.
   for the Worker as they are. The rules for what's public live only in the
   builder. The pages, search, the map's API, and `site.json` are the same
   code on both.
-- **The LAN preview** (built 2026-10-28). `http://quote-mcp.localdomain:8000/`
-  serves the snapshot (rebuilt by `quote-mcp publish --dry-run`, after each
+- **The LAN preview** (built 2026-10-28; on its own port,
+  off by default, since 2026-12-20). `http://quote-mcp.localdomain:8001/` serves the snapshot (rebuilt by `quote-mcp publish --dry-run`, after each
   import, and on deploy), reread when it's replaced, so the site can be
   checked as it will go out. Without one yet, `/` says how to build it.
 - **The queue and the drain** (built 2026-10-28, `src/drain.ts`, on

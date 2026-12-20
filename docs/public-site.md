@@ -94,8 +94,11 @@ beside the store (`QUOTE_SNAPSHOT`), holding only what's public; imports and dep
 only the snapshot, so they can't show what wasn't published, whatever they do. At the `catalogue` level its
 records carry no words, only what the pages need to count.
 
-On the LAN, `/` previews the public site from the snapshot (`http://quote-mcp.localdomain:8000/`). With
-`public: none`, `/` goes to the admin pages.
+quote-mcp.localdomain and quote-mcp.majerus.us are the private server and never show the public site: `/` there
+says so, and links to the admin pages. To preview the public site on the LAN, set `QUOTE_PUBLIC_PORT=8001` (it's
+`off` by default) and open `http://quote-mcp.localdomain:8001/`. That port serves the snapshot's pages and API,
+and `/map/`, and nothing else, with no sign-in. With a replica in D1, its pages carry a "Preview" banner. Don't
+point a tunnel at it: the Worker is the public site. With `public: none`, the port isn't opened.
 
 ## The Worker and its replica in D1
 
@@ -122,8 +125,8 @@ when the LAN is down.
 - **Watching it.** The `$(cloud)` item in VS Code's status bar shows the replica (see
   [Operations](operations.md#status-bar)).
 
-Without Cloudflare, `QUOTE_PUBLIC_PORT` gives a second port that serves only the snapshot's pages and API, and
-`/map/`, for any proxy to put a public hostname in front of.
+Without Cloudflare, that port can be the site itself, with no banner: set `QUOTE_PUBLIC_PORT`, and put any proxy
+with a public hostname of its own in front of it.
 
 ## Pages
 
@@ -160,7 +163,7 @@ snapshot: counts of public records, quotes as public records (`id`, `kind`, `tex
 
 Two documents let another public site (corpus-mcp's library) link its pages to this one's. It fetches them when
 it publishes, so a book page there links to "quotes from this book". Both are read from the snapshot, and the
-Worker, the LAN server, and the public port all serve them.
+Worker and the preview port both serve them.
 
 | Route | What it is |
 |---|---|

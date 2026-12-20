@@ -14,7 +14,6 @@ import { runImport } from "../src/import.js";
 import { bibtex } from "../src/public.js";
 import { citeQuote, ftsQuery, getConcept, searchQuotes } from "../src/queries.js";
 import { holdingsCounts } from "../src/holdings.js";
-import type { Published } from "../src/published.js";
 import { serveHttp } from "../src/server.js";
 import type { ConceptSet } from "../src/sets.js";
 
@@ -539,14 +538,12 @@ describe("the map at /map/", () => {
 });
 
 
-it.skipIf(!openssl())("serves the same health check over HTTPS, and names the site by its HTTPS address", async () => {
+it.skipIf(!openssl())("serves the same health check over HTTPS", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quote-tls-"));
   const key = path.join(dir, "key.pem");
   const cert = path.join(dir, "cert.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "1", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=localhost"], { stdio: "pipe" });
-  // Just what /site.json reads from a snapshot.
-  const snapshot = async () => ({ hash: "a".repeat(64), level: "quotes", site: async () => ({ title: "Quotes" }) }) as unknown as Published;
-  const secure = await serveHttp(db, { host: "127.0.0.1", port: 0, snapshot, tls: { cert: fs.readFileSync(cert), key: fs.readFileSync(key), port: 0 } });
+  const secure = await serveHttp(db, { host: "127.0.0.1", port: 0, tls: { cert: fs.readFileSync(cert), key: fs.readFileSync(key), port: 0 } });
   const httpsServer = (secure as http.Server & { secure?: https.Server }).secure!;
   const port = (httpsServer.address() as import("node:net").AddressInfo).port;
   try {
@@ -559,7 +556,6 @@ it.skipIf(!openssl())("serves the same health check over HTTPS, and names the si
       req.on("error", reject);
     });
     expect(JSON.parse(await get("/health")).ok).toBe(true);
-    expect(JSON.parse(await get("/site.json")).url).toBe(`https://127.0.0.1:${port}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     await new Promise<void>((resolve) => secure.close(() => resolve()));

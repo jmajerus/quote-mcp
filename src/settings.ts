@@ -62,7 +62,8 @@ export const SETTINGS: Setting[] = [
   { name: "QUOTE_PUBLIC_HOLDINGS", group: "Public site", about: "the public holdings site (https://holdings.example.org); a work's page links its title there. Unset, the title isn't linked", site: "holdings" },
   { name: "QUOTE_INTRO", group: "Public site", about: "the front page's title, introduction, and settings", fallback: "vocab/site.md" },
   { name: "QUOTE_SNAPSHOT", group: "Public site", about: "the public snapshot", fallback: "public.db beside the store" },
-  { name: "QUOTE_PUBLIC_PORT", group: "Public site", about: "a port serving only the public site, for a hostname with no login" },
+  { name: "QUOTE_PUBLIC_PORT", group: "Public site", about: "the port for a LAN preview of the public site, such as 8001; off for none", fallback: "off" },
+  { name: "QUOTE_PUBLIC_URL", group: "Public site", about: "the public site's address (https://quotes.example.org), linked from the private server's front page", site: "url" },
   { name: "QUOTE_D1_PROXY_URL", group: "Public replica in D1", about: "the D1 proxy Worker (worker/proxy.ts)" },
   { name: "QUOTE_D1_PROXY_TOKEN", group: "Public replica in D1", about: "the proxy's token (its D1_PROXY_TOKEN secret)", secret: true },
   { name: "CLOUDFLARE_ACCOUNT_ID", group: "Public replica in D1", about: "instead of the proxy: Cloudflare's REST API, with this account" },
@@ -90,6 +91,16 @@ export function siteSetting(name: string, env: NodeJS.ProcessEnv, site: Record<s
   return resolve(SETTINGS.find((s) => s.name === name)!, env, site).value ?? "";
 }
 
+/** The public site's preview port, or null when it's off (the default) or there's no public site. */
+export function publicPort(env: NodeJS.ProcessEnv, site: Record<string, string>): number | null {
+  if (siteSetting("QUOTE_PUBLIC", env, site) === "none") return null;
+  const value = siteSetting("QUOTE_PUBLIC_PORT", env, site).trim();
+  if (value.toLowerCase() === "off") return null;
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`QUOTE_PUBLIC_PORT is "${value}"; it should be a port number, or off.`);
+  return port;
+}
+
 interface Feature { name: string; on: boolean; note: string }
 
 /** Each feature, whether it's on, and what it still needs. */
@@ -107,6 +118,13 @@ function features(env: NodeJS.ProcessEnv, site: Record<string, string>, wrangler
   } catch (error) {
     d1 = { name: "Public replica in D1", on: false, note: (error as Error).message };
   }
+  let preview: Feature;
+  try {
+    const port = publicPort(env, site);
+    preview = { name: "Preview of the public site", on: port !== null, note: port !== null ? `port ${port}` : level === "none" ? "off while the public site is none" : "off; set QUOTE_PUBLIC_PORT=8001" };
+  } catch (error) {
+    preview = { name: "Preview of the public site", on: false, note: (error as Error).message };
+  }
   const zotero = missing(needsKey(env.QUOTE_ZOTERO_API) ? ["QUOTE_ZOTERO_LIBRARY", "QUOTE_ZOTERO_API_KEY"] : ["QUOTE_ZOTERO_LIBRARY"]);
   const mapDir = env.QUOTE_MAP_DIR?.trim();
   const terminology = env.TERMINOLOGY_BASE?.trim().toLowerCase() === "off";
@@ -120,7 +138,7 @@ function features(env: NodeJS.ProcessEnv, site: Record<string, string>, wrangler
     { name: "Page scan on the capture page", on: scan.on, note: scan.note },
     { name: "Maps at /map/", on: !!mapDir && fs.existsSync(mapDir), note: !mapDir ? "off without QUOTE_MAP_DIR" : fs.existsSync(mapDir) ? "" : `${mapDir} doesn't exist here` },
     { name: "Public site", on: level !== "none", note: level === "none" ? "off; set public: in vocab/site.md, or QUOTE_PUBLIC" : `level ${level}` },
-    { name: "Public-only port", on: level !== "none" && has("QUOTE_PUBLIC_PORT"), note: has("QUOTE_PUBLIC_PORT") ? "" : "off without QUOTE_PUBLIC_PORT" },
+    preview,
     d1,
   ];
 }

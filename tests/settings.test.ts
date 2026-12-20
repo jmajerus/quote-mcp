@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { d1ConfigFrom, wranglerDatabaseId } from "../src/d1-http.js";
 import { frontMatter, readIntro } from "../src/intro.js";
-import { SETTINGS, configReport, resolve, siteSetting } from "../src/settings.js";
+import { SETTINGS, configReport, publicPort, resolve, siteSetting } from "../src/settings.js";
 
 describe("vocab/site.md's settings header", () => {
   it("reads key: value lines between --- lines, and leaves the introduction after them", () => {
@@ -21,6 +21,16 @@ describe("vocab/site.md's settings header", () => {
     const port = SETTINGS.find((s) => s.name === "QUOTE_PORT")!;
     expect(resolve(port, {}, {})).toEqual({ value: "8010", source: "default" });
     expect(resolve(port, { QUOTE_PORT: "9000" }, {})).toEqual({ value: "9000", source: "environment" });
+  });
+});
+
+describe("the public site's port", () => {
+  it("is off unless it's set and something is public", () => {
+    expect(publicPort({}, { public: "quotes" })).toBeNull();
+    expect(publicPort({ QUOTE_PUBLIC_PORT: "8001" }, { public: "quotes" })).toBe(8001);
+    expect(publicPort({ QUOTE_PUBLIC_PORT: "off" }, { public: "quotes" })).toBeNull();
+    expect(publicPort({ QUOTE_PUBLIC_PORT: "8001" }, {})).toBeNull();
+    expect(() => publicPort({ QUOTE_PUBLIC_PORT: "800l" }, { public: "quotes" })).toThrow(/QUOTE_PUBLIC_PORT/);
   });
 });
 
