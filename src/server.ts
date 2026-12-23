@@ -24,6 +24,7 @@ import { VERSION, createServer } from "./mcp.js";
 import { ToolError, overview } from "./queries.js";
 import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transcribeAudio } from "./dictate.js";
 import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
+import { type RefreshResult, workRefresher } from "./refresh.js";
 import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
 
 /**
@@ -257,7 +258,19 @@ function holdingsFor(req: http.IncomingMessage, lan: string): string {
   return `${scheme}://${host.replace(/^quote-mcp/, "holdings-mcp")}`;
 }
 
+/** POST /api/refresh: picks up works filed in Zotero since the last import (src/refresh.ts), and says what moved. */
+async function refreshNow(refresh: (() => Promise<RefreshResult>) | undefined, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  const json = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+  if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST to refresh." }));
+  if (!refresh) return void res.writeHead(503, json).end(JSON.stringify({ error: "This server doesn't refresh." }));
+  const result = await refresh();
+  for (const f of result.folded) console.error(`refresh: work ${f.work} (${f.title}): ${f.quotes} quote${f.quotes === 1 ? "" : "s"} moved to work ${f.into}.`);
+  for (const e of result.errors) console.error(`refresh: ${e}`);
+  res.writeHead(200, json).end(JSON.stringify(result));
+}
+
 export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
+  const refresh = options.capture ? workRefresher(options.capture) : undefined;
   const access = options.access ?? requestAccessConfig(process.env, ["quote-mcp", "quote-mcp.localdomain"]);
   const onRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -282,6 +295,12 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         // A feed for holdings-mcp on the LAN, not for a browser behind Access.
         if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
         else handleHoldingsCounts(db, req, res, process.env.QUOTE_ZOTERO_LIBRARY || undefined);
+        return;
+      }
+      if (url.pathname === "/api/refresh") {
+        // For a service on the LAN that just filed something, not for a browser behind Access.
+        if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
+        else await refreshNow(refresh, req, res);
         return;
       }
       const readerQuotes = /^\/api\/(corpus|papers|readings)\/quotes$/.exec(url.pathname);
