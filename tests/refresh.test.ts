@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Book, CorpusClient } from "../src/capture.js";
 import { type DB, openDb } from "../src/db.js";
+import { type PapersClient, hasPaper } from "../src/papers.js";
 import type { ReadingsClient } from "../src/readings.js";
 import { workRefresher } from "../src/refresh.js";
 import { serveHttp } from "../src/server.js";
@@ -41,6 +42,18 @@ describe("refresh on demand", () => {
     const r = await workRefresher({ writer: () => db, corpus, refreshZotero: async () => { throw new Error("no answer"); } })();
     expect(r.errors).toEqual(["Zotero mirror: no answer"]);
     expect(r.folded).toHaveLength(1);
+  });
+
+  it("reads papers-mcp's items, so a paper it just indexed is checked there before the next import", async () => {
+    const item = { library: PRIMARY, key: "PAPER001", citekey: "doe2021work" };
+    let answer = async () => ({ etag: '"1"', items: [item] });
+    const refresh = workRefresher({ writer: () => db, corpus: null, papers: { itemsFeed: () => answer() } as unknown as PapersClient });
+    expect(hasPaper(db, PRIMARY, "PAPER001")).toBe(false);
+    expect(await refresh()).toEqual({ folded: [], errors: [] });
+    expect(hasPaper(db, PRIMARY, "PAPER001")).toBe(true);
+    answer = async () => { throw new Error("no answer"); };
+    expect(await refresh()).toEqual({ folded: [], errors: ["papers-mcp's items: no answer"] });
+    expect(hasPaper(db, PRIMARY, "PAPER001")).toBe(true);
   });
 
   it("folds what the last feeds showed filed when a feed can't be read now", async () => {
