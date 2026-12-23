@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Book, CorpusClient } from "../src/capture.js";
 import { type DB, openDb } from "../src/db.js";
+import type { ReadingsClient } from "../src/readings.js";
 import { workRefresher } from "../src/refresh.js";
 import { serveHttp } from "../src/server.js";
 
@@ -40,6 +41,21 @@ describe("refresh on demand", () => {
     const r = await workRefresher({ writer: () => db, corpus, refreshZotero: async () => { throw new Error("no answer"); } })();
     expect(r.errors).toEqual(["Zotero mirror: no answer"]);
     expect(r.folded).toHaveLength(1);
+  });
+
+  it("folds what the last feeds showed filed when a feed can't be read now", async () => {
+    syncItem();
+    const down = async () => { throw new Error("no answer"); };
+    // Both matches were read from the feeds before, when the mirror didn't have the item yet.
+    db.prepare("INSERT INTO calibre_books (calibre_uuid, book_id, data, fetched_at) VALUES (?, 'main:7', ?, 'x')").run(UUID, JSON.stringify(filed));
+    const reading = db.prepare("INSERT INTO works (title, authors, item_type, match, created_at, updated_at) VALUES ('Hiroshima, a chapter', '[]', 'book', 'unmatched', 'x', 'x') RETURNING id").pluck().get() as number;
+    db.prepare("INSERT INTO work_origins (kind, ref, work_id) VALUES ('reading', 'r-1', ?)").run(reading);
+    db.prepare("INSERT INTO reading_items (reading_uuid, zotero_library, zotero_key, relation, data, fetched_at) VALUES ('r-1', ?, 'HERS0001', 'same', '{}', 'x')").run(PRIMARY);
+    const r = await workRefresher({
+      writer: () => db, corpus: { booksFeed: down } as unknown as CorpusClient, readings: { itemsFeed: down } as unknown as ReadingsClient,
+    })();
+    expect(r.folded.map((f) => f.work)).toEqual([work, reading]);
+    expect(r.errors).toEqual(["corpus-mcp's books: no answer", "readings-mcp's items: no answer"]);
   });
 
   it("gives requests made during a run one more run, which sees what was filed meanwhile", async () => {

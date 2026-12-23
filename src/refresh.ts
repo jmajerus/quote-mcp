@@ -1,5 +1,5 @@
 import type { Capture } from "./mcp.js";
-import { followReadingAliases, followReadingMatches, refreshCalibreBooks } from "./capture.js";
+import { followCalibreMatches, followReadingAliases, followReadingMatches, refreshCalibreBooks } from "./capture.js";
 import { refreshReadingItems } from "./readings.js";
 
 /**
@@ -36,12 +36,18 @@ async function refreshOnce({ writer, corpus, readings, refreshZotero }: Sources)
     const note = await refreshZotero();
     if (note) errors.push(note);
   });
-  if (corpus) await step("corpus-mcp's books", async () => keep((await refreshCalibreBooks(writer(), corpus)).folded));
-  if (readings) await step("readings-mcp's items", async () => {
-    await refreshReadingItems(writer(), readings);
-    keep(followReadingAliases(writer()));
-    keep(followReadingMatches(writer()));
-  });
+  // Each feed apart from its folds: with the feed down, a match read from it earlier may only have been waiting for the mirror.
+  if (corpus) {
+    await step("corpus-mcp's books", async () => keep((await refreshCalibreBooks(writer(), corpus)).folded));
+    await step("filed books", async () => keep(followCalibreMatches(writer())));
+  }
+  if (readings) {
+    await step("readings-mcp's items", () => refreshReadingItems(writer(), readings));
+    await step("filed readings", async () => {
+      keep(followReadingAliases(writer()));
+      keep(followReadingMatches(writer()));
+    });
+  }
   return { folded, errors };
 }
 
