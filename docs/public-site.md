@@ -99,6 +99,10 @@ it runs as a process of its own (`publish --dry-run`) and the server keeps answe
 and changes that arrive during it get one more build after it. A failed build is logged, and the old snapshot stays
 until the next change or import.
 
+Imports and deploys build it in their own processes too. A lock beside it (`public.db.lock`) lets one build run at a
+time, and each reads the store only once it has the lock, so an older build can't replace a newer one. A killed
+build's temporary file is removed by the next build.
+
 quote-mcp.localdomain and quote-mcp.majerus.us are the private server and never show the public site: `/` there
 says so, and links to the admin pages. To preview the public site on the LAN, set `QUOTE_PUBLIC_PORT=8001` (it's
 `off` by default) and open `http://quote-mcp.localdomain:8001/`. That port serves the snapshot's pages and API,

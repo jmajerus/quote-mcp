@@ -4,7 +4,9 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
+import { readIntro } from "../src/intro.js";
 import { snapshotRebuilder } from "../src/rebuild.js";
+import { buildSnapshot } from "../src/snapshot.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quote-rebuild-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -62,3 +64,40 @@ it("builds the snapshot with the command the server gives it", async () => {
   expect(snap.prepare("SELECT value FROM meta WHERE key = 'level'").pluck().get()).toBe("quotes");
   snap.close();
 }, 20_000);
+
+it("waits for another process's build, then reads the store as it is by then", async () => {
+  const store = path.join(dir, "turns.db");
+  const snapshot = path.join(dir, "turns-public.db");
+  const db = openDb(store);
+  const other = new Database(`${snapshot}.lock`);
+  other.exec("BEGIN IMMEDIATE");
+  const lines: string[] = [];
+  vi.stubEnv("QUOTE_DB", store);
+  vi.stubEnv("QUOTE_SNAPSHOT", snapshot);
+  vi.stubEnv("QUOTE_PUBLIC", "quotes");
+  try {
+    snapshotRebuilder(process.execPath, ["--import", "tsx", path.resolve("src/cli.ts"), "publish", "--dry-run", "--if-public"], (l) => lines.push(l))();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(lines).toEqual([]);
+  expect(fs.existsSync(snapshot)).toBe(false);
+  db.prepare("INSERT INTO schemes (slug, label, created_at) VALUES ('late', 'Added while it waited', '2026-12-23')").run();
+  db.close();
+  other.close();
+  await vi.waitFor(() => expect(lines).toHaveLength(1), 15_000);
+  const snap = new Database(snapshot, { readonly: true });
+  expect(snap.prepare("SELECT label FROM schemes WHERE slug = 'late'").pluck().get()).toBe("Added while it waited");
+  snap.close();
+}, 20_000);
+
+it("clears what a killed build left behind, and nothing else", () => {
+  const folder = fs.mkdtempSync(path.join(dir, "dead-"));
+  const file = path.join(folder, "public.db");
+  for (const name of ["public.db.99999.tmp", "public.db.99999.tmp-journal", "public.db.old.tmp", "quotes.db.99999.tmp"]) fs.writeFileSync(path.join(folder, name), "");
+  const db = openDb(":memory:");
+  buildSnapshot(db, { level: "quotes", notes: false, intro: readIntro("# Quotes"), collections: {}, sets: [], maps: [] }, file);
+  db.close();
+  expect(fs.readdirSync(folder).sort()).toEqual(["public.db", "public.db.lock", "public.db.old.tmp", "quotes.db.99999.tmp"]);
+});
