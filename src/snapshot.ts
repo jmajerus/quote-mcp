@@ -237,7 +237,10 @@ export function buildSnapshot(store: DB, o: SnapshotOptions, file: string): Snap
   try {
     snap.pragma("journal_mode = DELETE");
     snap.exec(SNAPSHOT_SCHEMA);
-    snap.transaction(() => fill(store, snap, o))();
+    const copy = snap.transaction(() => fill(store, snap, o));
+    // Another process may write the store meanwhile, so a read-only build reads it all in one transaction, as it was at the start.
+    if (store.readonly) store.transaction(() => copy())();
+    else copy();
     const hash = contentHash(snap);
     snap.prepare("INSERT INTO meta (key, value) VALUES ('hash', ?), ('built_at', ?)").run(hash, new Date().toISOString());
     const count = (t: string) => snap.prepare(`SELECT COUNT(*) FROM ${t}`).pluck().get() as number;

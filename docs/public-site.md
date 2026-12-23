@@ -94,6 +94,11 @@ beside the store (`QUOTE_SNAPSHOT`), holding only what's public; imports and dep
 only the snapshot, so they can't show what wasn't published, whatever they do. At the `catalogue` level its
 records carry no words, only what the pages need to count.
 
+The server also rebuilds it when a concept or a set changes in terminology-mcp. A build takes several seconds, so
+it runs as a process of its own (`publish --dry-run`) and the server keeps answering meanwhile. One runs at a time,
+and changes that arrive during it get one more build after it. A failed build is logged, and the old snapshot stays
+until the next change or import.
+
 quote-mcp.localdomain and quote-mcp.majerus.us are the private server and never show the public site: `/` there
 says so, and links to the admin pages. To preview the public site on the LAN, set `QUOTE_PUBLIC_PORT=8001` (it's
 `off` by default) and open `http://quote-mcp.localdomain:8001/`. That port serves the snapshot's pages and API,

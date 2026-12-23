@@ -30,6 +30,7 @@ import { rematchWorks } from "./rematch.js";
 import { HELD_SQL, promote, publicChooser } from "./selection.js";
 import { repairQuotes, repairReport } from "./repair.js";
 import { AUDIT_KINDS, type AuditKind, auditOf, auditStore } from "./audit.js";
+import { snapshotRebuilder } from "./rebuild.js";
 import { type SnapshotOptions, buildSnapshot, readMapsFile } from "./snapshot.js";
 import { syncLibrary } from "./sync.js";
 import { acceptHeldChange, clearCursor, proposal, readCursor, reportProgress, runTermSync, startTermSync, terminologyClient, terminologyConfig } from "./terminology.js";
@@ -365,17 +366,9 @@ async function serveCommand() {
   const snapshot = level() === "none" ? undefined : snapshotReader(snapshotFile());
   const site = level() === "none" ? undefined : snapshotSite(snapshotFile());
   const replica = snapshot ? startDrain(snapshotFile(), replicaStateFile(), process.env, wranglerFile()) : undefined;
-  // The concepts changed: rebuild the public snapshot, which the drain then ships.
-  const rebuild = () => {
-    const publish = snapshotOptions();
-    if (!publish) return;
-    const store = openReadOnly();
-    try {
-      console.error(snapshotLine(buildSnapshot(store, publish, snapshotFile())));
-    } finally {
-      store.close();
-    }
-  };
+  // The concepts changed: rebuild the public snapshot, which the drain then ships. By this file's own path, so
+  // a deploy that has moved `current` but not restarted the server yet doesn't run the new release's code.
+  const rebuild = snapshotRebuilder(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), "publish", "--dry-run", "--if-public"]);
   const terms = startTermSync({ file: process.env.QUOTE_DB ?? "data/quotes.db", sets: conceptSets, onApplied: rebuild });
   const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, capture: capture(), tls: tlsListener(), previewPort, publicUrl, holdings: holdingsConfig() ?? undefined };
   await serveHttp(openReadOnly(), options);
