@@ -589,6 +589,7 @@ it("requires a team-signed Access token, from any application, for public-host p
     expect((await send("/mcp",admin)).status).toBe(405);
     // The counts feed is for holdings-mcp on the LAN, not through Access.
     expect((await send("/api/holdings/counts",mcp)).status).toBe(404);
+    expect((await send("/api/refresh",mcp)).status).toBe(404);
     expect((await send("/api/corpus/quotes?book=main:42",mcp)).status).toBe(404);
   } finally {await new Promise<void>(resolve=>guarded.close(()=>resolve()));}
 });
