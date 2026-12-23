@@ -1,13 +1,16 @@
 import type { Capture } from "./mcp.js";
 import { followCalibreMatches, followReadingAliases, followReadingMatches, refreshCalibreBooks } from "./capture.js";
+import { refreshPaperItems } from "./papers.js";
 import { refreshReadingItems } from "./readings.js";
 
 /**
  * Picks up works filed in Zotero now rather than at the next import: brings the Zotero mirror up to date, then reads
  * corpus-mcp's books feed and readings-mcp's items feed, and folds each work whose book or reading is filed into the
- * Zotero item's work. A service that just filed something asks for it with POST /api/refresh (server.ts), as
- * holdings-mcp, papers-mcp, and readings-mcp can be asked. Reading quote notes, following anchors, and building the
- * public snapshot stay with the import, which also catches anything a missed request left.
+ * Zotero item's work. It also reads papers-mcp's items feed, so add_quote checks a paper just indexed against its PDF;
+ * a paper is a Zotero item already, so it has nothing to fold. A service that just filed something asks for it with
+ * POST /api/refresh (server.ts), as holdings-mcp, papers-mcp, and readings-mcp can be asked. Reading quote notes,
+ * following anchors, and building the public snapshot stay with the import, which also catches anything a missed
+ * request left.
  */
 
 export interface WorkFold { work: number; into: number; title: string; quotes: number }
@@ -18,9 +21,9 @@ export interface RefreshResult {
   errors: string[];
 }
 
-type Sources = Pick<Capture, "writer" | "corpus" | "readings" | "refreshZotero">;
+type Sources = Pick<Capture, "writer" | "corpus" | "papers" | "readings" | "refreshZotero">;
 
-async function refreshOnce({ writer, corpus, readings, refreshZotero }: Sources): Promise<RefreshResult> {
+async function refreshOnce({ writer, corpus, papers, readings, refreshZotero }: Sources): Promise<RefreshResult> {
   const folded: WorkFold[] = [];
   const errors: string[] = [];
   const step = async (what: string, run: () => Promise<unknown>) => {
@@ -41,6 +44,7 @@ async function refreshOnce({ writer, corpus, readings, refreshZotero }: Sources)
     await step("corpus-mcp's books", async () => keep((await refreshCalibreBooks(writer(), corpus)).folded));
     await step("filed books", async () => keep(followCalibreMatches(writer())));
   }
+  if (papers) await step("papers-mcp's items", () => refreshPaperItems(writer(), papers));
   if (readings) {
     await step("readings-mcp's items", () => refreshReadingItems(writer(), readings));
     await step("filed readings", async () => {

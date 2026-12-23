@@ -118,8 +118,8 @@ on the earlier work is folded into the Zotero item's work, so one book's quotes 
 Zotero. The fold happens at the first of:
 
 - a `POST /api/refresh` to quote-mcp (LAN only), which a service that just filed the book sends: it brings the Zotero mirror
-  up to date, reads corpus-mcp's and readings-mcp's feeds, folds what's filed, and answers with the works it `folded` and any
-  `errors`. The public snapshot is still rebuilt by the import;
+  up to date, reads corpus-mcp's, papers-mcp's, and readings-mcp's feeds, folds what's filed, and answers with the works
+  it `folded` and any `errors`. The public snapshot is still rebuilt by the import;
 - the next `add_quote` for the book, which saves its quote to the Zotero item's work and moves the earlier quotes with it;
 - the next import, which reads corpus-mcp's books feed and folds every such work whose Zotero item the mirror has. An item the
   mirror hasn't synced yet waits for the import after.
