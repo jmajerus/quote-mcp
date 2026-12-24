@@ -41,7 +41,7 @@ export const SETTINGS: Setting[] = [
   { name: "ACCESS_TEAM_DOMAIN", group: "Service", about: "the Cloudflare Access team whose tokens proxied requests need (https://<team>.cloudflareaccess.com); unset, they are refused" },
   { name: "QUOTE_SETS", group: "Service", about: "the concept sets, used only while the store has none from terminology-mcp", fallback: "vocab/sets.json" },
   { name: "QUOTE_TERMS_SYNC", group: "Concepts from terminology-mcp", about: "on: the server follows terminology-mcp's schemes (QUOTE_TERMS_SCHEMES) every minute", fallback: "off" },
-  { name: "QUOTE_TERMS_SCHEMES", group: "Concepts from terminology-mcp", about: "the schemes to follow, by slug, separated by commas; each is a collection on the public site once it has concepts", fallback: "human-work" },
+  { name: "QUOTE_TERMS_SCHEMES", group: "Concepts from terminology-mcp", about: "the schemes to follow besides those added at /admin/schemes, by slug, separated by commas; each is a collection on the public site once it has concepts", fallback: "human-work" },
   { name: "TERMINOLOGY_BASE", group: "Concepts from terminology-mcp", about: "terminology-mcp on the LAN, where progress reports name the caller; off turns following off", fallback: "http://terminology-mcp.localdomain:8000" },
   { name: "WORDNET_SPARQL", group: "Concepts from terminology-mcp", about: "the WordNet Oxigraph server that each concept's WordNet link is looked up on, after each terms pass (docs/wordnet.md); off turns lookups off", fallback: "http://wordnet.localdomain:7878" },
   { name: "WORDNET_GRAPH", group: "Concepts from terminology-mcp", about: "the Open English WordNet edition's graph on that server; a new one looks every link up again", fallback: "urn:wordnet:graph:oewn-2025" },

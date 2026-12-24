@@ -1,12 +1,13 @@
 import Database from "better-sqlite3";
-import { HOME_SCHEME } from "./common.js";
+import { HOME_SCHEME, ToolError } from "./common.js";
 import { type DB, getMeta, now, setMeta } from "./db.js";
 import { SCHEME, resolvePendingTags } from "./import.js";
+import { oneAtATime } from "./rebuild.js";
 import { type ConceptSet, storedSets } from "./sets.js";
 import { type WordnetLookup, refreshSynsets, wordnetConfig, wordnetLookup } from "./wordnet.js";
 
 /**
- * Follows schemes in terminology-mcp (QUOTE_TERMS_SCHEMES; `human-work` unless it says more), which is the
+ * Follows schemes in terminology-mcp (`human-work`, or QUOTE_TERMS_SCHEMES, and those added on the admin pages), which is the
  * master of their concepts, labels, slugs, definitions, and relations; the store's concepts and
  * concept_relations for a scheme are its replica
  * (docs/dev-briefs/human-work-from-terminology-mcp.md, on Concept Clusters' subjectsSubscriber). The
@@ -70,8 +71,22 @@ export function terminologyConfig(env: NodeJS.ProcessEnv = process.env): { baseU
   return { baseUrl: (raw || DEFAULT_TERMINOLOGY_BASE).replace(/\/+$/, ""), timeoutMs: 10_000 };
 }
 
-/** The schemes to follow, from QUOTE_TERMS_SCHEMES (slugs, separated by commas); human-work alone when it's unset. */
-export function followedSchemes(env: NodeJS.ProcessEnv = process.env): string[] {
+/** The meta key for the schemes added on /admin/schemes, as a JSON list of slugs. */
+const ADDED_KEY = "followed-schemes";
+const addedSchemes = (db: DB) => JSON.parse(getMeta(db, ADDED_KEY) ?? "[]") as string[];
+
+function setAdded(db: DB, scheme: string, added: boolean): void {
+  db.transaction(() => {
+    const others = addedSchemes(db).filter((s) => s !== scheme);
+    setMeta(db, ADDED_KEY, JSON.stringify(added ? [...others, scheme] : others));
+  }).immediate();
+}
+
+/** The schemes to follow: the settings' (configuredSchemes), then those added on the admin pages. */
+export const followedSchemes = (db: DB, env: NodeJS.ProcessEnv = process.env): string[] => [...new Set([...configuredSchemes(env), ...addedSchemes(db)])];
+
+/** The schemes QUOTE_TERMS_SCHEMES names (slugs, separated by commas); human-work alone when it's unset. */
+export function configuredSchemes(env: NodeJS.ProcessEnv = process.env): string[] {
   const schemes = [...new Set((env.QUOTE_TERMS_SCHEMES ?? "").split(",").map((s) => s.trim()).filter(Boolean))];
   const bad = schemes.find((s) => !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(s));
   if (bad) throw new Error(`QUOTE_TERMS_SCHEMES has "${bad}", which isn't a scheme's slug (${HOME_SCHEME},peace-studies, say).`);
@@ -87,6 +102,8 @@ export class TerminologyError extends Error {
 
 export interface TerminologyClient {
   baseUrl: string;
+  /** Every scheme it has, with how many live terms each has. */
+  schemes(): Promise<(TermScheme & { terms: number })[]>;
   state(scheme: string): Promise<{ log: string; version: number; head?: number; schemes?: TermScheme[]; terms: Term[]; sets?: TermSet[] }>;
   changes(since: number, scheme: string): Promise<{ log: string; version: number; changes: Change[] }>;
   reportProgress(report: Record<string, unknown>): Promise<unknown>;
@@ -113,6 +130,13 @@ export function terminologyClient({ baseUrl, timeoutMs = 10_000, fetchImpl = fet
   };
   return {
     baseUrl,
+    schemes: async () => {
+      // It has no list of schemes alone; the whole state has them.
+      const { schemes = [], terms }: { schemes?: TermScheme[]; terms: Term[] } = await request("GET", "/api/state");
+      const live = new Map<string | undefined, number>();
+      for (const t of terms) if (t.status !== "retired") live.set(t.scheme, (live.get(t.scheme) ?? 0) + 1);
+      return schemes.map((s) => ({ ...s, terms: live.get(s.id) ?? 0 }));
+    },
     state: (scheme) => request("GET", `/api/state?scheme=${encodeURIComponent(scheme)}`),
     changes: (since, scheme) => request("GET", `/api/changes?since=${since}&scheme=${encodeURIComponent(scheme)}`),
     reportProgress: (report) => request("POST", `/api/subscribers/${SUBSCRIBER_ID}/progress`, report),
@@ -417,7 +441,7 @@ async function bootstrap(db: DB, client: TerminologyClient, apply: boolean, sche
   const state = await client.state(scheme).catch((error: unknown) => {
     if (error instanceof TerminologyError && error.status === 404) {
       throw new TerminologyError(404, `terminology-mcp has no ${scheme} scheme${scheme === HOME_SCHEME
-        ? " yet: import a quote-mcp export there first (docs/dev-briefs/human-work-from-terminology-mcp.md, Deploying it)" : ": make it there, or take it out of QUOTE_TERMS_SCHEMES"}.`, error.body);
+        ? " yet: import a quote-mcp export there first (docs/dev-briefs/human-work-from-terminology-mcp.md, Deploying it)" : ": make it there, or stop following it here"}.`, error.body);
     }
     throw error;
   });
@@ -623,28 +647,50 @@ function overall(schemes: Record<string, SchemeSyncStatus>): TermSyncStatus {
 
 export const termSyncEnabled = (env: NodeJS.ProcessEnv = process.env) => env.QUOTE_TERMS_SYNC?.trim().toLowerCase() === "on";
 
+/** A scheme on /admin/schemes: one terminology-mcp has, or one followed that it doesn't. */
+export interface SchemeChoice {
+  id: string; label: string; description: string; terms: number | null;
+  /** Its slugs are unique across it, as following needs. */
+  unique: boolean;
+  followed: boolean;
+  /** Followed because the settings say so, so it can't be stopped from a page. */
+  configured: boolean;
+  status: SchemeSyncStatus | null;
+}
+/** What the admin pages use to see, add, and drop schemes. */
+export interface SchemeFollower {
+  /** The followed schemes first. With terminology-mcp unreachable, only those, and `error` says so. */
+  list(): Promise<{ schemes: SchemeChoice[]; error: string | null }>;
+  /** Adds a scheme and starts a pass that brings it. Throws a ToolError, and adds nothing, when it couldn't be brought. */
+  follow(scheme: string): Promise<void>;
+  /** Stops following a scheme that was added. Its concepts and cursor stay, so following it again carries on. */
+  unfollow(scheme: string): void;
+}
+/** `follower` is absent while following is off. */
+export interface TermSync { status: () => TermSyncStatus; follower?: SchemeFollower }
+
 /**
- * Follows the schemes (QUOTE_TERMS_SCHEMES) every minute while the server is up, when QUOTE_TERMS_SYNC=on, through its own
+ * Follows the schemes (followedSchemes, read again each pass) every minute while the server is up, when QUOTE_TERMS_SYNC=on, through its own
  * writable connection to the store (the server's other one is read-only). Reports when the cursor or the
  * hold changes, and every five minutes besides, so terminology-mcp's lastSeen means alive. `onApplied`
  * runs after a pass that changed the store (the public snapshot is rebuilt then). After each pass, concepts
  * whose WordNet link is new or changed get their synset from the WordNet server (src/wordnet.ts; WORDNET_SPARQL),
  * which never holds up the terms: a failed lookup is logged and tried again next pass. A scheme that fails
- * doesn't stop the others. Returns its status for /health.
+ * doesn't stop the others. Returns its status, for /health, and what the admin pages add schemes with.
  */
 export function startTermSync({ file, sets, env = process.env, onApplied, client, intervalMs = TERMS_INTERVAL_MS, wordnet }: {
   file: string; sets: ConceptSet[]; env?: NodeJS.ProcessEnv; onApplied?: () => void; client?: TerminologyClient; intervalMs?: number;
   wordnet?: { lookup: WordnetLookup; graph: string } | null;
-}): () => TermSyncStatus {
-  const schemes = followedSchemes(env);
+}): TermSync {
+  const configured = configuredSchemes(env);
   const config = terminologyConfig(env);
-  if (!termSyncEnabled(env) || (!client && !config)) return () => overall({});
+  if (!termSyncEnabled(env) || (!client && !config)) return { status: () => overall({}) };
   const target = client ?? terminologyClient(config!);
   const db = new Database(file, { fileMustExist: true });
   db.pragma("busy_timeout = 30000");
   db.pragma("foreign_keys = ON");
-  const status: Record<string, SchemeSyncStatus> = Object.fromEntries(schemes.map((s) => [s, { phase: "pending", through: null, head: null, blocked: null, error: null, at: null }]));
-  let running = false;
+  const pending = (): SchemeSyncStatus => ({ phase: "pending", through: null, head: null, blocked: null, error: null, at: null });
+  const status: Record<string, SchemeSyncStatus> = Object.fromEntries(followedSchemes(db, env).map((s) => [s, pending()]));
   let lastReport = "";
   let lastReportAt = 0;
   const wn = wordnet !== undefined ? wordnet : ((c) => (c ? { lookup: wordnetLookup(c), graph: c.graph } : null))(wordnetConfig(env));
@@ -663,7 +709,7 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
   };
   /** One scheme's pass. Says whether it changed the store, and whether the progress to report was reset. */
   const pass = async (scheme: string): Promise<{ changed: boolean; reset: boolean }> => {
-    const own = status[scheme];
+    const own = (status[scheme] ??= pending());
     const say = (message: string, error: string) => {
       if (own.error !== error) console.error(message);
     };
@@ -690,12 +736,12 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
   };
   let reset = false;
   let reportError: string | null = null;
-  const run = async () => {
-    if (running) return;
-    running = true;
+  const run = oneAtATime(async () => {
     try {
       let changed = false;
-      for (const scheme of schemes) {
+      for (const scheme of followedSchemes(db, env)) {
+        // One dropped while this pass was under way.
+        if (!followedSchemes(db, env).includes(scheme)) continue;
         const done = await pass(scheme);
         changed ||= done.changed;
         reset ||= done.reset;
@@ -703,7 +749,7 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
       if (changed) onApplied?.();
       await synsets();
       // A report while terminology-mcp is failing would say it's being followed when nothing was read.
-      const progress = Object.values(status).every((s) => s.phase === "error") ? null : followedProgress(db, schemes);
+      const progress = Object.values(status).every((s) => s.phase === "error") ? null : followedProgress(db, followedSchemes(db, env));
       if (!progress) return;
       const key = JSON.stringify(progress);
       if (key !== lastReport || Date.now() - lastReportAt >= HEARTBEAT_MS) {
@@ -717,16 +763,56 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
       const message = `Progress to terminology-mcp failed (retrying): ${(error as Error).message}`;
       if (reportError !== message) console.error(message);
       reportError = message;
-    } finally {
-      running = false;
     }
-  };
+  });
   const timer = setInterval(() => void run(), intervalMs);
   timer.unref();
   void run();
-  return () => {
-    const now = overall(Object.fromEntries(Object.entries(status).map(([scheme, s]) => [scheme, { ...s }])));
-    return reportError && now.phase === "ok" ? { ...now, phase: "error", error: reportError } : now;
+  const current = () => Object.fromEntries(followedSchemes(db, env).map((scheme) => [scheme, { ...(status[scheme] ?? pending()) }]));
+  const follower: SchemeFollower = {
+    async list() {
+      const followed = current();
+      let error: string | null = null;
+      const there = await target.schemes().catch((e: unknown) => {
+        error = (e as Error).message;
+        return [];
+      });
+      const choices = there.map((s): SchemeChoice => ({
+        id: s.id, label: s.label, description: s.description ?? "", terms: s.terms, unique: s.slugScope === "scheme",
+        followed: s.id in followed, configured: configured.includes(s.id), status: followed[s.id] ?? null,
+      }));
+      const label = db.prepare("SELECT label FROM schemes WHERE slug = ?").pluck();
+      for (const [id, own] of Object.entries(followed)) {
+        if (choices.some((c) => c.id === id)) continue;
+        choices.push({ id, label: (label.get(id) as string | undefined) ?? id, description: "", terms: null, unique: true, followed: true, configured: configured.includes(id), status: own });
+      }
+      return { schemes: choices.sort((a, b) => Number(b.followed) - Number(a.followed) || a.label.localeCompare(b.label)), error };
+    },
+    async follow(scheme) {
+      if (followedSchemes(db, env).includes(scheme)) return;
+      // A dry run first, so one that can't be brought is refused here, with why, instead of failing every minute.
+      const result = await runTermSync({ db, client: target, sets, apply: false, scheme }).catch((error: unknown) => {
+        if (error instanceof TerminologyError) throw new ToolError(error.message);
+        throw error;
+      });
+      if (result.outcome === "bootstrap-held") throw new ToolError(result.problems!.filter((p) => BLOCKING.has(p.code)).map((p) => p.reason).join("; "));
+      setAdded(db, scheme, true);
+      status[scheme] = pending();
+      void run();
+    },
+    unfollow(scheme) {
+      if (configured.includes(scheme)) throw new ToolError(`${scheme} is followed by the server's settings (QUOTE_TERMS_SCHEMES), so it can't be stopped here.`);
+      setAdded(db, scheme, false);
+      delete status[scheme];
+      void run();
+    },
+  };
+  return {
+    follower,
+    status: () => {
+      const now = overall(current());
+      return reportError && now.phase === "ok" ? { ...now, phase: "error", error: reportError } : now;
+    },
   };
 }
 

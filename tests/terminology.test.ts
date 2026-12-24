@@ -37,6 +37,7 @@ function server(terms: Term[], changes: Change[] = [], log = "log-1") {
     reports, log, list: changes,
     state: async () => ({ log: client.log, version: 10, terms }),
     changes: async (since) => ({ log: client.log, version: Math.max(10, ...client.list.map((c) => c.n)), changes: client.list.filter((c) => c.n > since) }),
+    schemes: async () => [],
     reportProgress: async (report) => {
       if (!report.reset && (report.through as number) < last) throw new TerminologyError(409, "behind", { through: last });
       last = report.through as number;

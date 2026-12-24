@@ -13,7 +13,7 @@ import { captureSpaces, listSets, setConcepts, storedSets } from "../src/sets.js
 import { renderSite } from "../src/site.js";
 import { buildSnapshot } from "../src/snapshot.js";
 import {
-  type Change, type Term, type TermScheme, type TermSet, type TerminologyClient, TerminologyError, acceptHeldChange, clearCursor, followedProgress, followedSchemes, proposal, readCursor, runTermSync, startTermSync,
+  type Change, type SchemeFollower, type Term, type TermScheme, type TermSet, type TerminologyClient, TerminologyError, acceptHeldChange, clearCursor, configuredSchemes, followedProgress, proposal, readCursor, runTermSync, startTermSync,
 } from "../src/terminology.js";
 import { makeStore } from "./fixture.js";
 
@@ -57,6 +57,10 @@ function server() {
       if (state.down.has(scheme)) throw new TerminologyError(0, "unreachable");
       return { log: state.log, version: state.changes.at(-1)?.n ?? state.version, changes: state.changes.filter((c) => c.n > since && touches(c, scheme)) };
     },
+    schemes: async () => {
+      if (state.down.has("*")) throw new TerminologyError(0, "unreachable");
+      return [...state.schemes.values()].map((x) => ({ ...x, terms: state.terms.filter((t) => t.scheme === x.id).length }));
+    },
     reportProgress: async (report) => { state.reports.push(report); return {}; },
     propose: async () => ({}),
   };
@@ -83,10 +87,10 @@ function tag(name: string): number {
 
 describe("the schemes to follow", () => {
   it("are human-work alone unless QUOTE_TERMS_SCHEMES says more", () => {
-    expect(followedSchemes({})).toEqual(["human-work"]);
-    expect(followedSchemes({ QUOTE_TERMS_SCHEMES: " " })).toEqual(["human-work"]);
-    expect(followedSchemes({ QUOTE_TERMS_SCHEMES: "human-work, peace-studies,human-work" })).toEqual(["human-work", "peace-studies"]);
-    expect(() => followedSchemes({ QUOTE_TERMS_SCHEMES: "Peace Studies" })).toThrow(/isn't a scheme's slug/);
+    expect(configuredSchemes({})).toEqual(["human-work"]);
+    expect(configuredSchemes({ QUOTE_TERMS_SCHEMES: " " })).toEqual(["human-work"]);
+    expect(configuredSchemes({ QUOTE_TERMS_SCHEMES: "human-work, peace-studies,human-work" })).toEqual(["human-work", "peace-studies"]);
+    expect(() => configuredSchemes({ QUOTE_TERMS_SCHEMES: "Peace Studies" })).toThrow(/isn't a scheme's slug/);
   });
 });
 
@@ -123,7 +127,7 @@ describe("a second scheme's bootstrap", () => {
   });
 
   it("says when terminology-mcp has no such scheme", async () => {
-    await expect(runTermSync({ db, client: server().client, sets: [], scheme: "piece-studies" })).rejects.toThrow(/no piece-studies scheme: make it there, or take it out of QUOTE_TERMS_SCHEMES/);
+    await expect(runTermSync({ db, client: server().client, sets: [], scheme: "piece-studies" })).rejects.toThrow(/no piece-studies scheme: make it there, or stop following it here/);
   });
 });
 
@@ -298,12 +302,13 @@ describe("the server's loop", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-  const start = async (s: ReturnType<typeof server>, onApplied = () => {}) => {
+  const sync = async (s: ReturnType<typeof server>, onApplied = () => {}, schemes = "human-work,peace-studies") => {
     const file = path.join(dir, "quotes.db");
     await db.backup(file);
-    const env = { QUOTE_TERMS_SYNC: "on", QUOTE_TERMS_SCHEMES: "human-work,peace-studies" };
+    const env = { QUOTE_TERMS_SYNC: "on", QUOTE_TERMS_SCHEMES: schemes };
     return startTermSync({ file, sets: [], env, client: s.client, onApplied, intervalMs: 3_600_000, wordnet: null });
   };
+  const start = async (...args: Parameters<typeof sync>) => (await sync(...args)).status;
 
   it("follows every scheme, rebuilds once, and reports as one subscriber", async () => {
     const s = server();
@@ -346,5 +351,57 @@ describe("the server's loop", () => {
     await vi.waitFor(() => expect(s.state.reports).toHaveLength(1));
     expect(s.state.reports[0]).toMatchObject({ through: 10, schemes: ["human-work"] });
     expect(status()).toMatchObject({ phase: "error", error: "unreachable", schemes: { "human-work": { phase: "ok", through: 10 }, "peace-studies": { phase: "error" } } });
+  });
+
+  describe("with schemes added on the admin page", () => {
+    const names = async (f: SchemeFollower) => (await f.list()).schemes.map((x) => [x.id, x.followed, x.configured]);
+    const alone = async () => {
+      const s = server();
+      s.state.schemes.set("loose", { id: "loose", label: "Loose", slugScope: "siblings" });
+      const { status, follower } = await sync(s, () => {}, "human-work");
+      await vi.waitFor(() => expect(s.state.reports).toHaveLength(1));
+      return { s, status, follower: follower! };
+    };
+
+    it("lists what terminology-mcp has, brings one that's followed, and remembers it after a restart", async () => {
+      const { s, status, follower } = await alone();
+      expect(await names(follower)).toEqual([["human-work", true, true], ["loose", false, false], ["peace-studies", false, false]]);
+      await follower.follow("peace-studies");
+      await vi.waitFor(() => expect(status().schemes["peace-studies"]).toMatchObject({ phase: "ok", through: 10 }));
+      await vi.waitFor(() => expect(s.state.reports.at(-1)).toMatchObject({ schemes: ["human-work", "peace-studies"] }));
+      expect((await follower.list()).schemes.find((x) => x.id === "peace-studies")).toMatchObject({ terms: 3, unique: true, followed: true, configured: false });
+      const again = startTermSync({ file: path.join(dir, "quotes.db"), sets: [], env: { QUOTE_TERMS_SYNC: "on" }, client: s.client, intervalMs: 3_600_000, wordnet: null });
+      expect(Object.keys(again.status().schemes)).toEqual(["human-work", "peace-studies"]);
+    });
+
+    it("refuses one that couldn't be brought, and says why", async () => {
+      const { status, follower } = await alone();
+      await expect(follower.follow("loose")).rejects.toThrow(/unique only among siblings/);
+      await expect(follower.follow("nowhere")).rejects.toThrow(/no nowhere scheme/);
+      expect(Object.keys(status().schemes)).toEqual(["human-work"]);
+    });
+
+    it("stops following one, keeps its concepts, and carries on from there when it's followed again", async () => {
+      const { s, status, follower } = await alone();
+      await follower.follow("peace-studies");
+      await vi.waitFor(() => expect(status().schemes["peace-studies"]).toMatchObject({ phase: "ok" }));
+      follower.unfollow("peace-studies");
+      expect(Object.keys(status().schemes)).toEqual(["human-work"]);
+      await vi.waitFor(() => expect(s.state.reports.at(-1)).toMatchObject({ schemes: ["human-work"] }));
+      const store = new Database(path.join(dir, "quotes.db"), { readonly: true });
+      expect(findConcept(store, "peace-studies:conflict").slug).toBe("conflict");
+      s.state.changes = [{ n: 11, kind: "scheme-changed", after: { ...PEACE, label: "Peace and conflict" } } as unknown as Change];
+      await follower.follow("peace-studies");
+      await vi.waitFor(() => expect(status().schemes["peace-studies"]).toMatchObject({ phase: "ok", through: 11 }));
+      expect(store.prepare("SELECT label FROM schemes WHERE slug = 'peace-studies'").pluck().get()).toBe("Peace and conflict");
+      store.close();
+      expect(() => follower.unfollow("human-work")).toThrow(/server's settings/);
+    });
+
+    it("still lists the followed ones when terminology-mcp can't be reached", async () => {
+      const { s, follower } = await alone();
+      s.state.down.add("*");
+      expect(await follower.list()).toMatchObject({ error: "unreachable", schemes: [{ id: "human-work", label: HUMAN.label, followed: true }] });
+    });
   });
 });
