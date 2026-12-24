@@ -8,7 +8,7 @@ import type { DB } from "../src/db.js";
 import { exportAll } from "../src/export.js";
 import { readIntro } from "../src/intro.js";
 import { openSnapshot } from "../src/published-sqlite.js";
-import { conceptGraph, conceptTags, findConcept, getConcept, getQuote, searchQuotes } from "../src/queries.js";
+import { conceptGraph, conceptTags, findConcept, getConcept, getQuote, overview, searchQuotes, worklist } from "../src/queries.js";
 import { captureSpaces, listSets, setConcepts, storedSets } from "../src/sets.js";
 import { renderSite } from "../src/site.js";
 import { buildSnapshot } from "../src/snapshot.js";
@@ -403,6 +403,38 @@ describe("the server's loop", () => {
       const { s, follower } = await alone();
       s.state.down.add("*");
       expect(await follower.list()).toMatchObject({ error: "unreachable", schemes: [{ id: "human-work", label: HUMAN.label, followed: true }] });
+    });
+
+    it("makes tags concepts, links their quotes before it answers, and carries on past one that's refused", async () => {
+      const quote = tag("silence");
+      for (const other of ["taken", "peace-studies:truce", "project:on-curiosity"]) tag(other);
+      const s = server();
+      const { follower } = await sync(s);
+      await vi.waitFor(() => expect(s.state.reports).toHaveLength(1));
+      const sent: Record<string, unknown>[] = [];
+      s.client.propose = async (body) => {
+        if (body.label === "taken") throw new TerminologyError(409, "terminology-mcp POST /api/proposals answered 409: Taken.", { error: "Taken." });
+        sent.push(body);
+        const n = 10 + sent.length;
+        const slug = body.label as string;
+        s.state.changes.push({ n, kind: "added", after: term(body.scheme as string, `new_${n}`, slug, { status: "provisional" }) } as unknown as Change);
+        return {};
+      };
+      expect(follower!.followed()).toEqual([{ id: "human-work", label: HUMAN.label }, { id: "peace-studies", label: "Peace Studies" }]);
+      const store = new Database(path.join(dir, "quotes.db"), { readonly: true });
+      const listed = () => (worklist(store, "unresolved_tags") as unknown as { tags: { tag: string }[] }).tags.map((t) => t.tag).sort();
+      expect(listed()).toEqual(["peace-studies:truce", "silence", "taken"]);
+      expect(overview(store).queues.unresolved_tags).toBe(3);
+      expect(await follower!.propose(["taken", "silence", "peace-studies:truce"], "human-work")).toEqual({ proposed: ["silence", "peace-studies:truce"], failed: [{ tag: "taken", reason: "Taken." }] });
+      expect(sent).toMatchObject([{ scheme: "human-work", label: "silence", evidence: { quote } }, { scheme: "peace-studies", label: "truce" }]);
+      expect(listed()).toEqual(["taken"]);
+      expect(getQuote(store, quote).tags).toEqual(expect.arrayContaining([{ tag: "silence", concept: "silence", origin: "person" }]));
+      store.close();
+      await expect(follower!.propose(["taken"], "nowhere")).rejects.toThrow(/isn't a scheme followed/);
+      const calls = vi.fn(async () => { throw new TerminologyError(0, "unreachable"); });
+      s.client.propose = calls;
+      expect((await follower!.propose(["taken", "project:on-curiosity"], "human-work")).failed).toEqual([{ tag: "taken", reason: "unreachable" }]);
+      expect(calls).toHaveBeenCalledTimes(1);
     });
   });
 });

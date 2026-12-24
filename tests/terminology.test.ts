@@ -221,6 +221,20 @@ describe("proposals", () => {
     expect(() => proposal(db, "conspiracy theory", { quote: 2 })).toThrow(/Quote 2 doesn't have the tag/);
     expect(proposal(db, "conspiracy theory", { quote: 1 })).toMatchObject({ evidence: { quote: 1 } });
   });
+
+  it("sends a quote's words only when the public site shows them, since terminology-mcp's visitors see evidence", () => {
+    const insert = db.prepare("INSERT INTO quotes (kind, text, text_key, status, provenance, created_at, updated_at) VALUES ('quote', @text, @text, 'transcribed', @by, '2026', '2026')");
+    const by = (generative: boolean) => JSON.stringify({ v: 1, generative });
+    const agents = Number(insert.run({ text: "An agent kept this.", by: by(true) }).lastInsertRowid);
+    const mine = Number(insert.run({ text: "A person kept this.", by: by(false) }).lastInsertRowid);
+    const add = db.prepare("INSERT INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, ?, NULL, 'person')");
+    add.run(agents, "silence");
+    expect(proposal(db, "silence").evidence).toEqual({ quote: agents, tag: "silence" });
+    add.run(mine, "silence");
+    expect(proposal(db, "silence").evidence).toEqual({ quote: mine, text: "A person kept this.", tag: "silence" });
+    add.run(mine, "private");
+    expect(proposal(db, "silence", { quote: mine }).evidence).toEqual({ quote: mine, tag: "silence" });
+  });
 });
 
 describe("concept sets from terminology-mcp", () => {

@@ -145,7 +145,9 @@ concept has a term id.
 
 The **Tags that aren't concepts** worklist (`quote_worklist`
 `unresolved_tags`, and `/admin/worklists/unresolved_tags`) is where a
-concept is proposed:
+concept is proposed: check the tags and press **Make concepts**. Labels
+whose prefix isn't a scheme (`project:on-curiosity`) aren't on it. The
+command does one tag, with a label, broader concept, or note of its own:
 
 ```
 npm run quotes -- propose "conspiracy theory"                # prints the proposal
@@ -154,9 +156,11 @@ npm run quotes -- propose flexiblity --label flexibility --send
 ```
 
 It posts `{scheme: "human-work", label, scopeNote?, altLabels?, broader?,
-evidence: {quote, text, tag}, proposer: "quote-mcp", requestId:
-"tag:<tag>"}` to `POST /api/proposals`, with the first quote that has the
-tag (or `--quote <id>`) and up to 500 characters of its text. A retry
+evidence: {quote, text?, tag}, proposer: "quote-mcp", requestId:
+"tag:<tag>"}` to `POST /api/proposals`, with a quote that has the tag
+(the first the public site shows, else the first; or `--quote <id>`) and up to
+500 characters of its text. terminology-mcp shows evidence to visitors, so
+`text` is left out when the public site doesn't show the quote. A retry
 returns the term already proposed. An agent can call terminology-mcp's
 `propose_term` tool with the same fields.
 
