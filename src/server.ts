@@ -17,7 +17,7 @@ import { serveMap } from "./map.js";
 import type { DrainStatus } from "./drain.js";
 import type { Published } from "./published.js";
 import type { SiteView } from "./published-sqlite.js";
-import type { TermSyncStatus } from "./terminology.js";
+import type { SchemeFollower, TermSyncStatus } from "./terminology.js";
 import { type ConceptSet, currentSets } from "./sets.js";
 import { isSitePath, renderSite, withPreviewBanner } from "./site.js";
 import { VERSION, createServer } from "./mcp.js";
@@ -26,7 +26,7 @@ import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transc
 import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
 import { type RefreshResult, workRefresher } from "./refresh.js";
 import type { Importer } from "./rebuild.js";
-import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
+import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, renderSchemes, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
 
 /**
  * Streamable HTTP at /mcp (stateless: a fresh server per request, JSON responses), the admin pages at
@@ -56,8 +56,10 @@ export interface ServeOptions {
   replica?: () => DrainStatus;
   /** holdings-mcp, whose worklist items waiting for quote-mcp the admin pages show (src/holdings-worklist.ts); without it, none are. */
   holdings?: { baseUrl: string };
-  /** The subscriber that follows terminology-mcp's human-work scheme (src/terminology.ts), for /health. */
+  /** The subscriber that follows terminology-mcp's schemes (src/terminology.ts), for /health. */
   terms?: () => TermSyncStatus;
+  /** Lists, adds, and drops the schemes it follows, for /admin/schemes; absent while following is off. */
+  schemes?: SchemeFollower;
   /** add_quote's writer and corpus-mcp; without it the MCP server is read-only. */
   capture?: Capture;
   /** Called after a request that wrote to the store through `capture`'s writer: a quote saved, edited, or promoted, say. */
@@ -378,8 +380,27 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
           }
           return;
         }
+        const schemePost = req.method === "POST" ? /^\/admin\/schemes\/([a-z0-9-]+)\/(follow|unfollow)$/.exec(url.pathname) : null;
+        if (schemePost) {
+          if (!postedFromHere(req)) res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("Forms are taken only from this server's own pages.");
+          else if (!options.schemes) sendHtml(res, { status: 503, html: await renderSchemes(undefined) });
+          else {
+            try {
+              await options.schemes[schemePost[2] as "follow" | "unfollow"](schemePost[1]);
+              sendHtml(res, { redirect: "/admin/schemes" });
+            } catch (error) {
+              if (!(error instanceof ToolError)) throw error;
+              sendHtml(res, { status: 409, html: await renderSchemes(options.schemes, error.message) });
+            }
+          }
+          return;
+        }
         if (req.method !== "GET") {
           res.writeHead(405, { allow: "GET" }).end();
+          return;
+        }
+        if (url.pathname === "/admin/schemes") {
+          sendHtml(res, { status: 200, html: await renderSchemes(options.schemes) });
           return;
         }
         if (url.pathname === "/admin/capture" && url.searchParams.has("isbn")) {

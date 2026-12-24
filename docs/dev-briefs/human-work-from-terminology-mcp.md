@@ -13,7 +13,7 @@ follows `cc-subjects` the same way (its `modules/subjectsSubscriber.js` and
 `docs/dev-briefs/subjects-from-terminology-mcp.md`). The contract is
 terminology-mcp's [docs/following-changes.md](https://github.com/jmajerus/terminology-mcp/blob/main/docs/following-changes.md).
 
-**Since 2026-12-23 the subscriber can follow other schemes too** (`QUOTE_TERMS_SCHEMES`;
+**Since 2026-12-23 the subscriber can follow other schemes too** (added at `/admin/schemes`;
 [Following another scheme](../concepts.md#following-another-scheme)). What this
 brief says of `human-work` holds for each: its own cursor
 (`terminology:<scheme>`), alias prefix (`quote-mcp:<scheme>:`), and holds.

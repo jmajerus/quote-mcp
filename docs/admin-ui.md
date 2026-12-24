@@ -141,6 +141,9 @@ names a local command instead. A page is read by Tesseract, or by `QUOTE_OCR` (s
 opposite concepts, its WordNet synset (its words, part of speech, definition, and broader synsets, linked to
 that meaning in Open English WordNet; see [wordnet.md](wordnet.md)), and its quotes, narrower concepts included.
 
+`/admin/schemes`: the vocabularies in terminology-mcp, with how each followed one is doing and a button to follow or stop
+following the others (see [Following another scheme](concepts.md#following-another-scheme)).
+
 ## Worklists
 
 `/admin/worklists`: what needs a person, each list a page of its own.

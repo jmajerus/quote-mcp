@@ -83,7 +83,7 @@ import { ZoteroClient, zoteroConfig } from "./zotero.js";
  *   quote-mcp publish --sql <file>     The same, and a SQL file that loads it into a local D1 for the Worker.
  *   quote-mcp publish                  Builds it and ships what changed to its replica in D1 (as the server's
  *                                       drain does every 15 seconds); --status shows the queue.
- *   quote-mcp terms                     Follows terminology-mcp's schemes (TERMINOLOGY_BASE, QUOTE_TERMS_SCHEMES; --scheme
+ *   quote-mcp terms                     Follows terminology-mcp's schemes (TERMINOLOGY_BASE; QUOTE_TERMS_SCHEMES and /admin/schemes; --scheme
  *                                       <slug> for one of them): a dry run of what the next pass would apply and
  *                                       where it would stop. --apply applies it and reports
  *                                       progress (the server does this every minute when QUOTE_TERMS_SYNC=on);
@@ -386,7 +386,7 @@ async function serveCommand() {
   const rebuild = snapshotRebuilder(process.execPath, [...self, "publish", "--dry-run", "--if-public"], console.error, undefined, 3000);
   const imports = importer(process.execPath, [...self, "import"]);
   const terms = startTermSync({ file: process.env.QUOTE_DB ?? "data/quotes.db", sets: conceptSets, onApplied: rebuild });
-  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, changed: rebuild, imports, capture: capture(), tls: tlsListener(), previewPort, publicUrl, holdings: holdingsConfig() ?? undefined };
+  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms: terms.status, schemes: terms.follower, changed: rebuild, imports, capture: capture(), tls: tlsListener(), previewPort, publicUrl, holdings: holdingsConfig() ?? undefined };
   await serveHttp(openReadOnly(), options);
   if (previewPort !== undefined) await servePublic({ ...options, port: previewPort });
 }
@@ -421,9 +421,9 @@ function termsClient() {
 /** Follows terminology-mcp's schemes by hand; see the usage above. */
 async function termsCommand() {
   const db = openDb();
-  const followed = followedSchemes();
+  const followed = followedSchemes(db);
   const only = option("--scheme");
-  if (flag("--scheme") && !followed.includes(only ?? "")) throw new Error(`--scheme needs one of the followed schemes (QUOTE_TERMS_SCHEMES): ${followed.join(", ")}.`);
+  if (flag("--scheme") && !followed.includes(only ?? "")) throw new Error(`--scheme needs one of the followed schemes: ${followed.join(", ")}.`);
   const schemes = only ? [only] : followed;
   if (flag("--status")) {
     console.log(JSON.stringify(Object.fromEntries(schemes.map((s) => [s, readCursor(db, s)])), null, 2));

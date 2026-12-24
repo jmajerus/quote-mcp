@@ -22,7 +22,7 @@ How quote-mcp is run, configured, and deployed.
 | `npm run quotes -- publish --dry-run` | Builds the public snapshot (see [the public site](public-site.md#the-snapshot)). |
 | `npm run quotes -- publish` | Builds it and ships what changed to the replica in D1, as the drain does; `--status` shows the queue. |
 | `npm run quotes -- publish --sql <file>` | The snapshot as a SQL file that loads a D1 replica from scratch. |
-| `npm run terms` | Follows terminology-mcp's schemes (`QUOTE_TERMS_SCHEMES`; `-- --scheme <slug>` for one): a dry run of what the next pass would apply and where it would stop. `-- --apply` applies it, `-- --accept <n> [--repoint <slug>]` passes a held change a person has handled, `-- --status` shows each scheme's cursor (see [the dev-brief](dev-briefs/human-work-from-terminology-mcp.md)). |
+| `npm run terms` | Follows terminology-mcp's schemes (every followed one; `-- --scheme <slug>` for one): a dry run of what the next pass would apply and where it would stop. `-- --apply` applies it, `-- --accept <n> [--repoint <slug>]` passes a held change a person has handled, `-- --status` shows each scheme's cursor (see [the dev-brief](dev-briefs/human-work-from-terminology-mcp.md)). |
 | `npm run quotes -- propose <tag>` | Proposes a tag that isn't a concept to terminology-mcp, with a quote that uses it as evidence; `--scheme <slug>` proposes it to a scheme other than `human-work`, and `--send` sends it. |
 | `quote-mcp take-corpus-quotes --skip 2` | Once: takes over corpus-mcp's own saved quotes, each checked against its book again, and prints corpus-mcp's id and the new one for each (see [the dev-brief](dev-briefs/holdings-and-quotes.md), §2.3). `--dry-run` first. |
 | `quote-mcp promote` | Lists the records the public site holds back until a person chooses them (see [the public site](public-site.md#chosen-by-a-person)); `promote 875,883 [--reason "…"]` promotes them under your login and republishes; `--undo` takes a promotion back. |
@@ -53,7 +53,7 @@ Only `QUOTE_ZOTERO_LIBRARY` and `QUOTE_ZOTERO_API_KEY` are needed, and the key o
 | `QUOTE_DRUPAL_URL` | none | The retired site's catalogue, `mysql://user:pass@host/database`. The one-time `citekeys` and `authors` commands read it. `npm run deploy -- --env` copies it. |
 | `QUOTE_MAP_DIR` | none | quote-atlas's built maps, served at `/map/`. |
 | `QUOTE_TERMS_SYNC` | `off` | `on`: the server follows terminology-mcp's schemes every minute. Set it in `/etc/quote-mcp/env` only; a second follower would fight the server's cursor. |
-| `QUOTE_TERMS_SCHEMES` | `human-work` | The schemes to follow, by slug, comma-separated (see [Following another scheme](concepts.md#following-another-scheme)). |
+| `QUOTE_TERMS_SCHEMES` | `human-work` | The schemes always followed, by slug, comma-separated. Others are added at `/admin/schemes` (see [Following another scheme](concepts.md#following-another-scheme)). |
 | `TERMINOLOGY_BASE` | `http://terminology-mcp.localdomain:8000` | terminology-mcp on the LAN, where progress reports name the caller; `off` turns following off. |
 | `WORDNET_SPARQL` | `http://wordnet.localdomain:7878` | The WordNet Oxigraph server each concept's WordNet link is looked up on, after each terms pass ([wordnet.md](wordnet.md)); `off` turns lookups off. |
 | `WORDNET_GRAPH` | `urn:wordnet:graph:oewn-2025` | The Open English WordNet edition's graph on that server; a new one looks every link up again. |

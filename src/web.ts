@@ -18,6 +18,7 @@ import { describeProvenance } from "./provenance.js";
 import type { SiteView } from "./published-sqlite.js";
 import type { Importer } from "./rebuild.js";
 import { type Held, type PublicChoice, openingWord, promote, publicChoice, readsAlone } from "./selection.js";
+import type { SchemeChoice, SchemeFollower } from "./terminology.js";
 import { type Synset, senseKey } from "./wordnet.js";
 
 /**
@@ -173,7 +174,7 @@ function overviewPage(db: DB, waiting?: Waiting | null, imports?: ReturnType<Imp
   const o = overview(db);
   const cards = [["Quotes", o.quotes, "/admin/quotes?kind=quote"], ["Notes", o.notes, "/admin/quotes?kind=note"], ["Works", o.works, "/admin/quotes"], ["Concepts", o.concepts, "/admin/concepts"]]
     .map(([k, n, href]) => `<a class="card" href="${href}" style="text-decoration:none;color:inherit"><div class="n">${n}</div><div class="k">${k}</div></a>`).join("");
-  return page("Overview", "overview", `<h1>Quotes</h1><p class="sub">Last import ${esc(String(o.last_import ?? "never").slice(0, 16).replace("T", " "))} UTC · schemes: ${o.schemes.map((s) => esc((s as { label: string }).label)).join(", ")}</p>
+  return page("Overview", "overview", `<h1>Quotes</h1><p class="sub">Last import ${esc(String(o.last_import ?? "never").slice(0, 16).replace("T", " "))} UTC · <a href="/admin/schemes">schemes</a>: ${o.schemes.map((s) => esc((s as { label: string }).label)).join(", ")}</p>
 <form class="filters" method="get" action="/admin/quotes"><input name="q" placeholder="${esc(JUMP_PLACEHOLDER)}" aria-label="Find quotes, or go to a quote by number"><button>Find</button></form>
 ${importPanel(imports)}${waitingPanel(waiting)}<div class="grid">${cards}</div>${worklistTable(o.queues)}`);
 }
@@ -359,10 +360,40 @@ function conceptsPage(db: DB, p: URLSearchParams): string {
   const list = listConcepts(db, { query: query || undefined, scheme: only?.slug });
   const several = schemes.length > 1;
   const about = (only ? [only] : schemes).map((s) => `${esc(s.label)} (<code>${esc(s.slug)}</code>): ${list.filter((c) => c.scheme === s.slug).length} concepts`).join(" · ");
-  return page("Concepts", "concepts", `<h1>Concepts</h1><p class="sub">${about}${query ? ` matching “${esc(query)}”` : ""}.</p>
+  return page("Concepts", "concepts", `<h1>Concepts</h1><p class="sub">${about}${query ? ` matching “${esc(query)}”` : ""}. <a href="/admin/schemes">Follow another scheme</a></p>
 <form class="filters" method="get">${several ? `<select name="scheme" aria-label="Scheme"><option value="">Every scheme</option>${schemes.map((s) => `<option value="${esc(s.slug)}"${s === only ? " selected" : ""}>${esc(s.label)}</option>`).join("")}</select>` : ""}<input name="q" placeholder="Find a concept" value="${esc(query)}" aria-label="Find a concept"><button>Find</button></form>
 <div class="scroll"><table><tr><th>Concept</th>${several ? "<th>Scheme</th>" : ""}<th>Quotes</th><th>Definition</th></tr>
 ${list.map((c) => `<tr><td><a href="/admin/concepts/${pathSegment(conceptKey(c))}">${esc(c.label)}</a></td>${several ? `<td>${esc(schemes.find((s) => s.slug === c.scheme)?.label ?? c.scheme)}</td>` : ""}<td>${c.quotes}</td><td class="note">${esc(c.definition)}</td></tr>`).join("")}</table></div>`);
+}
+
+/** How a followed scheme is doing, in words. */
+function schemeState({ phase, through, blocked, error }: NonNullable<SchemeChoice["status"]>): string {
+  if (phase === "pending") return '<span role="status">Bringing its concepts…</span>';
+  if (phase === "held") return `<span class="flag">Held at change ${blocked?.at}</span> ${esc(blocked?.reason)}`;
+  if (phase === "error") return `<span class="flag">Failing</span> Tried again every minute. ${esc(error)}`;
+  return `Up to date, through change ${through}`;
+}
+
+/**
+ * /admin/schemes: the schemes followed, and the others in terminology-mcp that suit quotes, with a button for each.
+ * `failed` says why the last button did nothing.
+ */
+export async function renderSchemes(follower: SchemeFollower | undefined, failed?: string): Promise<string> {
+  const top = `<h1>Schemes</h1><p class="sub">Vocabularies in terminology-mcp. Following one brings its concepts here, to tag quotes with, and keeps them up to date.</p>`;
+  if (!follower) return page("Schemes", "concepts", `${top}<p>Following is off on this server (<code>QUOTE_TERMS_SYNC</code>).</p>`);
+  const { schemes, error } = await follower.list();
+  const button = (s: SchemeChoice, act: "follow" | "unfollow", label: string) => `<form method="post" action="/admin/schemes/${pathSegment(s.id)}/${act}"><button aria-label="${label} ${esc(s.label)}">${label}</button></form>`;
+  const table = (rows: SchemeChoice[], heads: string, cells: (s: SchemeChoice) => string) => `<div class="scroll"><table><tr><th>Scheme</th><th>Terms</th>${heads}</tr>
+${rows.map((s) => `<tr><td>${esc(s.label)} <code>${esc(s.id)}</code>${s.description ? `<br><span class="note">${esc(s.description)}</span>` : ""}</td><td>${s.terms ?? ""}</td>${cells(s)}</tr>`).join("")}</table></div>`;
+  const followed = schemes.filter((s) => s.followed);
+  const ready = schemes.filter((s) => !s.followed);
+  return page("Schemes", "concepts", `${top}${failed ? `<p role="alert"><span class="flag">Nothing changed</span> ${esc(failed)}</p>` : ""}
+<h2>Followed</h2>${table(followed, "<th>State</th><th></th>", (s) => `<td>${s.status ? schemeState(s.status) : ""}</td><td>${s.configured ? '<span class="note">Set in the server’s settings</span>' : button(s, "unfollow", "Stop following")}</td>`)}
+<p class="note">A scheme you stop following keeps its concepts here, and quotes keep their tags. It just gets no more updates.</p>
+<h2>Ready to follow</h2>${error ? `<p>${esc(error)}</p>` : ready.length ? `${table(ready, "<th></th>", (s) => `<td>${button(s, "follow", "Follow")}</td>`)}
+<p class="note">A followed scheme also becomes a collection on the public site.</p>` : '<p class="note">None.</p>'}
+<p class="note">Only vocabularies of ideas are listed: concept graphs in terminology-mcp. If one is missing, set its slugs there to be unique across the scheme.</p>
+${!failed && followed.some((s) => s.status?.phase === "pending") ? "<script>setTimeout(() => location.reload(), 2000);</script>" : ""}`);
 }
 
 /**
