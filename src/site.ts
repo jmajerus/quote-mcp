@@ -1,7 +1,7 @@
 import type { Collection, PublicRecord, Published } from "./published.js";
 import { pathSegment, queryString, queryValue } from "./urls.js";
 import { quoteHtml } from "./public.js";
-import { SEARCH_RELATIONS, ToolError, includeChoice, includeValue } from "./common.js";
+import { SEARCH_RELATIONS, ToolError, conceptKey, includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 
 /**
@@ -63,7 +63,7 @@ ${nav.map(([k, label, href]) => `<a href="${href}"${k === section ? ' aria-curre
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
-const conceptHref = (slug: string) => `/concepts/${pathSegment(slug)}`;
+const conceptHref = (c: { scheme: string; slug: string }) => `/concepts/${pathSegment(conceptKey(c))}`;
 const records = (p: Published, n: number) => (p.quoting && p.notes ? plural(n, "quote or note", "quotes and notes") : plural(n, "quote"));
 
 function authorsOf(authors: string[]): string {
@@ -106,7 +106,7 @@ function source(r: PublicRecord, here?: { id: number; href: string | null }): st
 }
 
 function conceptChips(r: PublicRecord): string {
-  return r.concepts.length ? `<p>${r.concepts.map((c) => `<a class="chip" href="${conceptHref(c.slug)}">${esc(c.label)}</a>`).join("")}</p>` : "";
+  return r.concepts.length ? `<p>${r.concepts.map((c) => `<a class="chip" href="${conceptHref(c)}">${esc(c.label)}</a>`).join("")}</p>` : "";
 }
 
 function words(r: PublicRecord): string {
@@ -296,7 +296,7 @@ async function conceptsPage(p: Published, params: URLSearchParams): Promise<stri
   }
   return page(p, "Concepts", "concepts", `<h1>Concepts</h1><p class="sub">${plural(list.length, "concept")}${await within(p, c)}. A concept's count includes only what's tagged with it, not its narrower concepts.</p>
 <nav class="letters">${[...groups.keys()].map((l) => `<a href="#${l === "#" ? "other" : l}">${l}</a>`).join("")}</nav>
-<div class="az">${[...groups].map(([l, cs]) => `<h2 id="${l === "#" ? "other" : l}">${l}</h2><ul>${cs.map((x) => `<li><a href="${conceptHref(x.slug)}">${esc(x.label)}</a> <span class="count">${x.quotes}</span></li>`).join("")}</ul>`).join("")}</div>`);
+<div class="az">${[...groups].map(([l, cs]) => `<h2 id="${l === "#" ? "other" : l}">${l}</h2><ul>${cs.map((x) => `<li><a href="${conceptHref(x)}">${esc(x.label)}</a> <span class="count">${x.quotes}</span></li>`).join("")}</ul>`).join("")}</div>`);
 }
 
 async function conceptPage(p: Published, slug: string, params: URLSearchParams): Promise<string> {
@@ -306,11 +306,11 @@ async function conceptPage(p: Published, slug: string, params: URLSearchParams):
   ]);
   const worksList = quoted.length ? `<ul class="plain-list works">${quoted.map((w) => workItem(p, w)).join("")}</ul>` : '<p class="note">None yet.</p>';
   const listed = quotes
-    ? `<h2>Quotes</h2>${quoteList(p, quotes, conceptHref(c.slug), {})}
+    ? `<h2>Quotes</h2>${quoteList(p, quotes, conceptHref(c), {})}
 <details><summary>Works quoted (${quoted.length})</summary>${worksList}</details>`
     : `<h2>Works quoted</h2>${worksList}`;
   const relations = Object.entries(c.relations).map(([type, list]) =>
-    `<tr><th>${esc(type)}</th><td>${list.map((r) => `<a class="chip" href="${conceptHref(r.slug)}">${esc(r.label)}</a>`).join("")}</td></tr>`).join("");
+    `<tr><th>${esc(type)}</th><td>${list.map((r) => `<a class="chip" href="${conceptHref(r)}">${esc(r.label)}</a>`).join("")}</td></tr>`).join("");
   const maps = allMaps.filter((m) => m.scheme === c.scheme && !m.set);
   const home = all.length > 1 ? all.find((x) => x.scheme === c.scheme) : undefined;
   return page(p, c.label, "concepts", `<h1>${esc(c.label)}</h1>
@@ -331,7 +331,7 @@ async function setPage(p: Published, slug: string, params: URLSearchParams): Pro
   return page(p, set.label, "concepts", `<h1>${esc(set.label)}</h1>
 ${set.description ? `<p class="intro">${esc(set.description)}</p>` : ""}
 <p class="sub">${plural(set.concepts.length, "concept")}${maps.map((m) => ` · <a href="/map/${m.name}/">${esc(m.title)}</a>`).join("")}</p>
-<ul class="plain-list">${set.concepts.map((c) => `<li><a href="${conceptHref(c.slug)}">${esc(c.label)}</a> <span class="count">${n.get(byslug.get(c.slug) ?? -1) ?? 0}</span></li>`).join("")}</ul>
+<ul class="plain-list">${set.concepts.map((c) => `<li><a href="${conceptHref(c)}">${esc(c.label)}</a> <span class="count">${n.get(byslug.get(c.slug) ?? -1) ?? 0}</span></li>`).join("")}</ul>
 ${quotes ? `<h2>Quotes</h2>${quoteList(p, quotes, `/sets/${set.slug}`, {})}` : ""}`);
 }
 
@@ -346,7 +346,7 @@ async function workPage(p: Published, id: number, params: URLSearchParams): Prom
   const [w, quotes] = await Promise.all([p.work(id), p.quoting ? p.quotes({ work: id, limit: 50, offset: offsetOf(params) }) : null]);
   return page(p, w.title, "works", `<h1><cite>${esc(w.title)}</cite></h1>
 <p class="sub">${w.authors.length ? `${esc(authorsOf(w.authors))} · ` : ""}${w.year ? `${esc(w.year)} · ` : ""}${records(p, w.quotes)}${holdingsHref(p, id) ? ` · <a href="${esc(holdingsHref(p, id)!)}">Holdings</a>` : ""}</p>
-<h2>Concepts</h2>${w.concepts.length ? `<p>${w.concepts.map((c) => `<a class="chip" href="${conceptHref(c.slug)}">${esc(c.label)} <span class="count">${c.quotes}</span></a>`).join("")}</p>` : '<p class="note">None tagged.</p>'}
+<h2>Concepts</h2>${w.concepts.length ? `<p>${w.concepts.map((c) => `<a class="chip" href="${conceptHref(c)}">${esc(c.label)} <span class="count">${c.quotes}</span></a>`).join("")}</p>` : '<p class="note">None tagged.</p>'}
 ${quotes ? `<h2>Quotes</h2>${quoteList(p, quotes, `/works/${id}`, {}, false, { id, href: holdingsHref(p, id) })}${w.citekey ? `<p class="meta">Cite as <code>[@${esc(w.citekey)}]</code>, with the page.</p>` : ""}` : ""}`);
 }
 

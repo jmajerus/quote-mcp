@@ -4,6 +4,7 @@ import { type DB, NEXT_QUOTE_ID, now } from "./db.js";
 import { rebuildSearch } from "./import.js";
 import { PAGE_REFERENCE, type ParsedNote } from "./parse.js";
 import { citekeysIn } from "./public.js";
+import { conceptTags } from "./queries.js";
 import { quoteKey } from "./text.js";
 import { refreshSentences } from "./selection.js";
 
@@ -38,13 +39,6 @@ function carryOver(db: DB, from: number, to: number, parts: ParsedNote[], index:
     db.prepare("INSERT OR IGNORE INTO quote_kwic (quote_id, phrase, tag, concept_id) VALUES (?, ?, ?, ?)").run(to, k.phrase, k.tag, k.concept_id);
     db.prepare("DELETE FROM quote_kwic WHERE quote_id = ? AND phrase = ? AND tag = ?").run(from, k.phrase, k.tag);
   }
-}
-
-/** The live concept a tag names, as the import resolves it: by label, then alternative label, then slug. */
-function conceptOf(db: DB, tag: string): number | null {
-  const rows = db.prepare("SELECT id, slug, label, alt_labels FROM concepts WHERE status != 'retired'").all() as { id: number; slug: string; label: string; alt_labels: string }[];
-  const t = tag.toLowerCase();
-  return (rows.find((c) => c.label.toLowerCase() === t) ?? rows.find((c) => (JSON.parse(c.alt_labels) as string[]).some((a) => a.toLowerCase() === t)) ?? rows.find((c) => c.slug === t))?.id ?? null;
 }
 
 const ROLLBACK = new Error("dry run");
@@ -120,7 +114,7 @@ export function repairQuotes(db: DB, { dryRun, only, actor = "repair" }: { dryRu
         const repair: Repair = { id: r.id, why: r.kinds, source, concepts: tags, before: { ...r.stored, status: r.status }, after, newIds: [], existingIds: [], removedConcepts: r.otherConcepts, addedConcepts: r.missingConcepts };
         // A concept from a Zotero note or another span goes; one the record got any other way, a person's, stays.
         for (const tag of r.otherConcepts) db.prepare("DELETE FROM quote_tags WHERE quote_id = ? AND tag = ? AND origin IN ('title', 'note', 'span')").run(r.id, tag);
-        for (const tag of r.missingConcepts) db.prepare("INSERT OR IGNORE INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, ?, ?, 'span')").run(r.id, tag, conceptOf(db, tag));
+        for (const tag of r.missingConcepts) db.prepare("INSERT OR IGNORE INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, ?, ?, 'span')").run(r.id, tag, conceptTags(db)(tag));
         db.prepare(`UPDATE quotes SET text = ?, text_key = ?, locator_kind = ?, locator = ?, chapter_author = ?, comment = ?, status = ?, grade = ?, flags = ?, updated_at = ?, updated_by = ? WHERE id = ?`)
           .run(after[0].text, quoteKey(after[0].text), locator?.kind ?? "none", locator?.value ?? null, first.chapterAuthor ?? row.chapter_author, after[0].comment, after[0].status, first.grade ?? null,
             JSON.stringify([...new Set([...first.flags, ...keepOcr])]), stamp, actor, r.id);

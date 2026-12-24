@@ -757,7 +757,8 @@ serves and never writes.
   and tags?
 - **Concepts and the living taxonomy.** Settled 2026-11-01: terminology-mcp
   holds `human-work` as a scheme of its own, beside the subject
-  vocabularies, and Quote MCP follows it. Links between the schemes are
+  vocabularies, and Quote MCP follows it, and other schemes beside it
+  (`QUOTE_TERMS_SCHEMES`, 2026-12-23). Links between the schemes are
   terminology-mcp's to make.
 - **Kindle locations.** Keep them as a locator kind, and re-locate them when
   the book reaches Calibre? They can't be converted to pages reliably.

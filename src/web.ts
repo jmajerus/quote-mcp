@@ -12,7 +12,7 @@ import {
   type Proposal, QUEUES, type Queue, SEARCH_RELATIONS, ToolError, type WorkSummary, citeQuote, getConcept, getQuote, listConcepts, overview, searchQuotes, worklist,
 } from "./queries.js";
 import { type ConceptSet, captureSpaces } from "./sets.js";
-import { includeChoice, includeValue } from "./common.js";
+import { conceptKey, includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 import { describeProvenance } from "./provenance.js";
 import type { SiteView } from "./published-sqlite.js";
@@ -343,11 +343,15 @@ function suspectWords(id: number, suspects: { token: string; reason: string; sug
 
 function conceptsPage(db: DB, p: URLSearchParams): string {
   const query = p.get("q") ?? "";
-  const list = listConcepts(db, { query: query || undefined });
-  return page("Concepts", "concepts", `<h1>Concepts</h1><p class="sub">The human side of work (<code>human-work</code>): ${list.length} concepts${query ? ` matching “${esc(query)}”` : ""}.</p>
-<form class="filters" method="get"><input name="q" placeholder="Find a concept" value="${esc(query)}" aria-label="Find a concept"><button>Find</button></form>
-<div class="scroll"><table><tr><th>Concept</th><th>Quotes</th><th>Definition</th></tr>
-${list.map((c) => `<tr><td><a href="/admin/concepts/${pathSegment(c.slug)}">${esc(c.label)}</a></td><td>${c.quotes}</td><td class="note">${esc(c.definition)}</td></tr>`).join("")}</table></div>`);
+  const schemes = db.prepare("SELECT slug, label FROM schemes ORDER BY id").all() as { slug: string; label: string }[];
+  const only = schemes.find((s) => s.slug === p.get("scheme"));
+  const list = listConcepts(db, { query: query || undefined, scheme: only?.slug });
+  const several = schemes.length > 1;
+  const about = (only ? [only] : schemes).map((s) => `${esc(s.label)} (<code>${esc(s.slug)}</code>): ${list.filter((c) => c.scheme === s.slug).length} concepts`).join(" · ");
+  return page("Concepts", "concepts", `<h1>Concepts</h1><p class="sub">${about}${query ? ` matching “${esc(query)}”` : ""}.</p>
+<form class="filters" method="get">${several ? `<select name="scheme" aria-label="Scheme"><option value="">Every scheme</option>${schemes.map((s) => `<option value="${esc(s.slug)}"${s === only ? " selected" : ""}>${esc(s.label)}</option>`).join("")}</select>` : ""}<input name="q" placeholder="Find a concept" value="${esc(query)}" aria-label="Find a concept"><button>Find</button></form>
+<div class="scroll"><table><tr><th>Concept</th>${several ? "<th>Scheme</th>" : ""}<th>Quotes</th><th>Definition</th></tr>
+${list.map((c) => `<tr><td><a href="/admin/concepts/${pathSegment(conceptKey(c))}">${esc(c.label)}</a></td>${several ? `<td>${esc(schemes.find((s) => s.slug === c.scheme)?.label ?? c.scheme)}</td>` : ""}<td>${c.quotes}</td><td class="note">${esc(c.definition)}</td></tr>`).join("")}</table></div>`);
 }
 
 /**
@@ -374,13 +378,13 @@ ${broader ? `<tr><th>WordNet broader</th><td>${broader}</td></tr>` : ""}`;
 function conceptPage(db: DB, slug: string, p: URLSearchParams, site?: SiteView | null): string {
   const c = getConcept(db, slug);
   const offset = Number(p.get("offset") ?? 0);
-  const quotes = searchQuotes(db, { concept: c.slug, limit: 25, offset });
-  const relations = Object.entries(c.relations).map(([type, list]) => `<tr><th>${esc(type)}</th><td>${list.map((r) => `<a class="chip" href="/admin/concepts/${pathSegment(r.slug)}">${esc(r.label)}</a>`).join("")}</td></tr>`).join("");
+  const quotes = searchQuotes(db, { concept: `${c.scheme}:${c.slug}`, limit: 25, offset });
+  const relations = Object.entries(c.relations).map(([type, list]) => `<tr><th>${esc(type)}</th><td>${list.map((r) => `<a class="chip" href="/admin/concepts/${pathSegment(conceptKey(r))}">${esc(r.label)}</a>`).join("")}</td></tr>`).join("");
   return page(c.label, "concepts", `<h1>${esc(c.label)}</h1><p class="sub"><code>${esc(c.scheme)}:${esc(c.slug)}</code> · ${c.quotes} quotes, ${c.quotes_with_narrower} with narrower concepts</p>
 ${c.definition ? `<p>${esc(c.definition)}</p>` : ""}
 <div class="scroll"><table>${c.alt_labels.length ? `<tr><th>Also</th><td>${c.alt_labels.map(esc).join(", ")}</td></tr>` : ""}${relations}
 ${wordnetRow(c.wordnet, c.synset)}</table></div>
-<h2>Quotes, with narrower concepts</h2>${quotes.quotes.map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("")}${pager(`/admin/concepts/${pathSegment(c.slug)}`, {}, quotes.total, quotes.offset, quotes.limit)}`);
+<h2>Quotes, with narrower concepts</h2>${quotes.quotes.map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("")}${pager(`/admin/concepts/${pathSegment(conceptKey(c))}`, {}, quotes.total, quotes.offset, quotes.limit)}`);
 }
 
 /** A word for a POSIX shell, in single quotes, so a tag copied from the worklist runs nothing. */
@@ -402,7 +406,7 @@ ${works.map((w) => `<tr><td><a href="/admin/quotes${qs({ work: w.title })}"><cit
 ${(r.proposals as (Proposal & { quote: { id: number; text: string; work: string | null } })[]).map((x) => `<div class="result"><p class="text"><a href="/admin/quotes/${x.quote.id}">#${x.quote.id}</a> ${x.quote.work ? `<cite>${esc(x.quote.work)}</cite>` : ""}</p>${proposalBlock(x)}</div>`).join("")}`;
   } else if ("tags" in r) {
     const tags = r.tags as { tag: string; quotes: number }[];
-    body = `<p>terminology-mcp holds the concepts. To make a tag one, propose it there with a quote as evidence; the quote's tag stays as it is, and resolves once the concept arrives.</p>
+    body = `<p>terminology-mcp holds the concepts. To make a tag one, propose it there with a quote as evidence; the quote's tag stays as it is, and resolves once the concept arrives. It's proposed to <code>human-work</code> unless you add <code>--scheme &lt;slug&gt;</code>.</p>
 <div class="scroll"><table><tr><th>Tag</th><th>Quotes</th><th>Propose</th></tr>${tags.map((t) => `<tr><td><a href="/admin/quotes${qs({ tag: t.tag, status: "any" })}">${esc(t.tag)}</a></td><td>${t.quotes}</td><td><code>quote-mcp propose ${esc(shellWord(t.tag))}</code></td></tr>`).join("")}</table></div>`;
   } else {
     body = (r.quotes as Listed[]).map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("");

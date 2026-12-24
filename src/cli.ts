@@ -33,7 +33,7 @@ import { AUDIT_KINDS, type AuditKind, auditOf, auditStore } from "./audit.js";
 import { snapshotRebuilder } from "./rebuild.js";
 import { type SnapshotOptions, buildSnapshot, readMapsFile } from "./snapshot.js";
 import { syncLibrary } from "./sync.js";
-import { acceptHeldChange, clearCursor, proposal, readCursor, reportProgress, runTermSync, startTermSync, terminologyClient, terminologyConfig } from "./terminology.js";
+import { acceptHeldChange, clearCursor, followedProgress, followedSchemes, proposal, readCursor, reportProgress, runTermSync, startTermSync, terminologyClient, terminologyConfig } from "./terminology.js";
 import { ZoteroClient, zoteroConfig } from "./zotero.js";
 
 /**
@@ -82,13 +82,14 @@ import { ZoteroClient, zoteroConfig } from "./zotero.js";
  *   quote-mcp publish --sql <file>     The same, and a SQL file that loads it into a local D1 for the Worker.
  *   quote-mcp publish                  Builds it and ships what changed to its replica in D1 (as the server's
  *                                       drain does every 15 seconds); --status shows the queue.
- *   quote-mcp terms                     Follows terminology-mcp's human-work scheme (TERMINOLOGY_BASE): a dry run of what
- *                                       the next pass would apply and where it would stop. --apply applies it and reports
+ *   quote-mcp terms                     Follows terminology-mcp's schemes (TERMINOLOGY_BASE, QUOTE_TERMS_SCHEMES; --scheme
+ *                                       <slug> for one of them): a dry run of what the next pass would apply and
+ *                                       where it would stop. --apply applies it and reports
  *                                       progress (the server does this every minute when QUOTE_TERMS_SYNC=on);
  *                                       --accept <n> [--repoint <slug>] marks held change n as handled by hand;
  *                                       --rebootstrap forgets the cursor; --status shows it. --apply also fetches the
  *                                       WordNet synset of each concept whose link is new or changed (WORDNET_SPARQL).
- *   quote-mcp propose <tag> [--quote <id>] [--label …] [--broader <slug>] [--note …] [--alt a,b] [--send]
+ *   quote-mcp propose <tag> [--scheme <slug>] [--quote <id>] [--label …] [--broader <slug>] [--note …] [--alt a,b] [--send]
  *                                       Proposes a tag that isn't a concept to terminology-mcp, with a quote as evidence;
  *                                       without --send it prints the proposal.
  *   quote-mcp stdio                     MCP over stdio, for local clients and tests.
@@ -402,44 +403,70 @@ function termsClient() {
   return terminologyClient(config);
 }
 
-/** Follows terminology-mcp's human-work scheme by hand; see the usage above. */
+/** Follows terminology-mcp's schemes by hand; see the usage above. */
 async function termsCommand() {
   const db = openDb();
+  const followed = followedSchemes();
+  const only = option("--scheme");
+  if (flag("--scheme") && !followed.includes(only ?? "")) throw new Error(`--scheme needs one of the followed schemes (QUOTE_TERMS_SCHEMES): ${followed.join(", ")}.`);
+  const schemes = only ? [only] : followed;
   if (flag("--status")) {
-    console.log(JSON.stringify(readCursor(db), null, 2));
+    console.log(JSON.stringify(Object.fromEntries(schemes.map((s) => [s, readCursor(db, s)])), null, 2));
     return;
   }
   if (flag("--rebootstrap")) {
-    clearCursor(db);
-    console.log("Cursor cleared; the next pass bootstraps from terminology-mcp's state.");
+    for (const s of schemes) clearCursor(db, s);
+    console.log(`Cursor cleared for ${schemes.join(", ")}; the next pass bootstraps from terminology-mcp's state.`);
     return;
   }
   const client = termsClient();
   const print = (label: string, lines: string[] | undefined) => {
     if (lines?.length) console.log(`${label}\n${lines.map((l) => `  ${l}`).join("\n")}`);
   };
+  // Always every followed scheme's progress, though --scheme ran one: they're one subscriber.
+  const report = async (reset = false) => {
+    const progress = followedProgress(db, followed);
+    if (progress) await reportProgress(client, { ...progress, reset });
+  };
   const accept = option("--accept");
   if (accept !== undefined) {
     const n = Number(accept);
     if (!Number.isInteger(n)) throw new Error("--accept needs a change number.");
-    const result = await acceptHeldChange({ db, client, n, repointTo: option("--repoint") });
-    await reportProgress(client, result);
+    const held = schemes.filter((s) => readCursor(db, s)?.blocked?.at === n);
+    if (held.length > 1) throw new Error(`${held.join(" and ")} are both held at change ${n}; say which with --scheme.`);
+    if (!held.length) {
+      const at = schemes.flatMap((s) => { const b = readCursor(db, s)?.blocked; return b ? [`${s} at ${b.at}`] : []; });
+      throw new Error(at.length ? `No scheme is held at change ${n}; held: ${at.join(", ")}.` : "No scheme is held at any change.");
+    }
+    const result = await acceptHeldChange({ db, client, n, repointTo: option("--repoint"), scheme: held[0] });
+    await report();
     print("Applied:", result.lines);
-    console.log(`Accepted change ${n} (${result.change.kind}); the cursor is at ${n}, and the next pass continues after it.`);
+    console.log(`Accepted change ${n} (${result.change.kind}) for ${held[0]}; its cursor is at ${n}, and the next pass continues after it.`);
     // The next pass may find nothing new, and wouldn't rebuild for this one.
     const publish = snapshotOptions();
     if (publish) console.log(snapshotLine(buildSnapshot(db, publish, snapshotFile())));
     return;
   }
   const apply = flag("--apply");
-  const result = await runTermSync({ db, client, sets: sets(), apply });
-  console.log(`Concepts from terminology-mcp ${apply ? "" : "(dry run) "}${result.outcome} against ${client.baseUrl}: through ${result.through}, head ${result.head ?? "?"}.`);
-  print(apply ? "Applied:" : "Would apply:", result.lines);
-  print("Problems (reported, not applied):", result.problems?.map((p) => `${p.code}: ${p.reason}`));
-  if (result.blocked) console.log(`Held at change ${result.blocked.at} (${result.blocked.code}): ${result.blocked.reason}`);
-  if (result.outcome === "bootstrap-held") console.log("The bootstrap is held: nothing was written. Resolve the slug problems above first.");
-  if (apply && !["rebuilt", "bootstrap-held"].includes(result.outcome)) await reportProgress(client, result);
-  if (apply && ["applied", "bootstrapped", "held"].includes(result.outcome)) {
+  const failed: string[] = [];
+  let changed = false;
+  let reset = false;
+  for (const scheme of schemes) {
+    try {
+      const result = await runTermSync({ db, client, sets: sets(), apply, scheme });
+      console.log(`${scheme} from terminology-mcp ${apply ? "" : "(dry run) "}${result.outcome} against ${client.baseUrl}: through ${result.through}, head ${result.head ?? "?"}.`);
+      print(apply ? "Applied:" : "Would apply:", result.lines);
+      print("Problems (reported, not applied):", result.problems?.map((p) => `${p.code}: ${p.reason}`));
+      if (result.blocked) console.log(`Held at change ${result.blocked.at} (${result.blocked.code}): ${result.blocked.reason}`);
+      if (result.outcome === "bootstrap-held") console.log("The bootstrap is held: nothing was written. Resolve the slug problems above first.");
+      changed ||= ["applied", "bootstrapped", "held"].includes(result.outcome);
+      reset ||= !!result.reset;
+    } catch (error) {
+      failed.push(`${scheme}: ${(error as Error).message}`);
+    }
+  }
+  if (apply && failed.length < schemes.length) await report(reset);
+  if (apply && changed) {
     const publish = snapshotOptions();
     if (publish) console.log(snapshotLine(buildSnapshot(db, publish, snapshotFile())));
   }
@@ -452,15 +479,16 @@ async function termsCommand() {
       console.error(`WordNet synsets not updated (the next run retries): ${(error as Error).message}`);
     }
   }
+  if (failed.length) throw new Error(failed.join("\n"));
 }
 
 /** Proposes a tag that isn't a concept to terminology-mcp, with a quote as evidence. */
 async function proposeCommand() {
   const tag = argv[0];
-  if (!tag || tag.startsWith("--")) throw new Error("Name the tag: quote-mcp propose <tag> [--quote <id>] [--label …] [--broader <slug>] [--note …] [--alt a,b] [--send]");
+  if (!tag || tag.startsWith("--")) throw new Error("Name the tag: quote-mcp propose <tag> [--scheme <slug>] [--quote <id>] [--label …] [--broader <slug>] [--note …] [--alt a,b] [--send]");
   const quote = option("--quote");
   const body = proposal(openReadOnly(), tag, {
-    quote: quote === undefined ? undefined : Number(quote), label: option("--label"), broader: option("--broader"), note: option("--note"),
+    quote: quote === undefined ? undefined : Number(quote), scheme: option("--scheme"), label: option("--label"), broader: option("--broader"), note: option("--note"),
     altLabels: option("--alt")?.split(",").map((a) => a.trim()).filter(Boolean),
   });
   if (!flag("--send")) {

@@ -1,8 +1,9 @@
 import { citekeyResolver } from "./bibkeys.js";
+import { HOME_SCHEME } from "./common.js";
 import { type DB, NEXT_QUOTE_ID, now } from "./db.js";
 import { citekeysIn } from "./public.js";
 import { type Suspect, addKnownWords, dropCommonUnknowns, suspectTokens } from "./ocr.js";
-import { conceptLabels } from "./queries.js";
+import { conceptLabels, conceptTags } from "./queries.js";
 import { readMargin } from "./margin.js";
 import { type ParsedNote, gradeOfFlags, noteText, parseNote, readLocator } from "./parse.js";
 import { fullTitle, normalizedTitle, quoteKey, shareAuthor, slugify, yearOf } from "./text.js";
@@ -21,7 +22,7 @@ import { type MergeMove, followMerges } from "./rematch.js";
  */
 
 export const SCHEME = {
-  slug: "human-work",
+  slug: HOME_SCHEME,
   label: "The human side of work",
   description: "Concepts from the Work Creatively site (workcreatively.org): themes in passages about people at work.",
 };
@@ -162,13 +163,7 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
   db.transaction(() => {
     // --- Concepts ---------------------------------------------------------------------------------
     db.prepare("INSERT OR IGNORE INTO schemes (slug, label, description, created_at) VALUES (?, ?, ?, ?)").run(SCHEME.slug, SCHEME.label, SCHEME.description, stamp);
-    // Tags resolve to concepts by label first, then by alternative label, then by slug, ignoring case.
-    const concepts = new Map<string, number>();
-    const rows = db.prepare("SELECT id, slug, label, alt_labels FROM concepts WHERE status != 'retired'").all() as { id: number; slug: string; label: string; alt_labels: string }[];
-    for (const c of rows) concepts.set(c.slug, c.id);
-    for (const c of rows) for (const alt of JSON.parse(c.alt_labels) as string[]) concepts.set(alt.toLowerCase(), c.id);
-    for (const c of rows) concepts.set(c.label.toLowerCase(), c.id);
-    const conceptOf = (tag: string) => concepts.get(tag.toLowerCase()) ?? null;
+    const conceptOf = conceptTags(db);
 
     // --- Works ------------------------------------------------------------------------------------
     stats.corrected = followZoteroDetails(db, stamp);

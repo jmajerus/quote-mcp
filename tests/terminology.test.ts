@@ -269,7 +269,7 @@ describe("concept sets from terminology-mcp", () => {
     expect(slugs()).toEqual(["harm"]);
   });
 
-  it("takes sets from a scheme-changed, whose own payload is ignored", async () => {
+  it("takes sets from a scheme-changed, and the scheme's name, but no term", async () => {
     const client = await bootstrapped([{ n: 11, kind: "scheme-changed", after: { id: "human-work", label: "not a term" }, afterSets: [harm] } as Change]);
     expect(await runTermSync({ db, client, sets: SETS })).toMatchObject({ outcome: "applied", through: 11, blocked: null });
     expect(slugs()).toEqual(["harm"]);

@@ -2,7 +2,7 @@ import { readSynset } from "./wordnet.js";
 import Database from "better-sqlite3";
 import { citedKey, citekeyOf, cslType, zoteroItemType, zoteroToCsl } from "./csl.js";
 import type { DB } from "./db.js";
-import { RELATION_LABEL, RELATION_TYPE, SEARCH_RELATIONS, ToolError, ftsQuery, relatedIds, type SearchRelation } from "./common.js";
+import { HOME_SCHEME, RELATION_LABEL, RELATION_TYPE, SEARCH_RELATIONS, ToolError, ftsQuery, pickConcept, relatedIds, tagResolver, type SearchRelation } from "./common.js";
 import type { ApiItem } from "./zotero.js";
 import { quoteLabel, readProvenance } from "./provenance.js";
 import { HELD_SQL, REFERS_BACK_SQL, publicChoice } from "./selection.js";
@@ -269,17 +269,23 @@ export interface ConceptRow { id: number; scheme: string; slug: string; label: s
 
 /**
  * A concept by slug ("job-loss"), label ("job loss"), alternative label, or scheme:slug ("human-work:job-loss"),
- * and then by a slug it had before, so links made before a slug change still resolve.
+ * and then by a slug it had before, so links made before a slug change still resolve. A name two schemes have means
+ * human-work's concept (pickConcept); scheme:slug names the other.
  */
 export function findConcept(db: DB, name: string): ConceptRow {
   const [scheme, slug] = name.includes(":") ? name.split(":", 2) : [null, name];
   const rows = db.prepare(`SELECT c.id, s.slug AS scheme, c.slug, c.label, c.alt_labels, c.former_slugs FROM concepts c JOIN schemes s ON s.id = c.scheme_id
     WHERE (? IS NULL OR s.slug = ?) AND c.status != 'retired'`).all(scheme, scheme) as (ConceptRow & { alt_labels: string; former_slugs: string })[];
-  const n = slug.trim().toLowerCase();
-  const hit = rows.find((c) => c.slug === n || c.label.toLowerCase() === n) ?? rows.find((c) => json<string[]>(c.alt_labels, []).some((a) => a.toLowerCase() === n))
-    ?? rows.find((c) => json<string[]>(c.former_slugs, []).includes(n));
+  const hit = pickConcept(rows, slug.trim().toLowerCase());
   if (!hit) throw new ToolError(`No concept "${name}". list_concepts shows them.`);
   return { id: hit.id, scheme: hit.scheme, slug: hit.slug, label: hit.label };
+}
+
+/** How the store's live concepts resolve tags to their ids (tagResolver); make one for a batch, since it reads them all. */
+export function conceptTags(db: DB): (tag: string) => number | null {
+  const resolve = tagResolver(db.prepare(`SELECT c.id, s.slug AS scheme, c.slug, c.label, c.alt_labels FROM concepts c JOIN schemes s ON s.id = c.scheme_id
+    WHERE c.status != 'retired' ORDER BY c.id`).all() as { id: number; scheme: string; slug: string; label: string; alt_labels: string }[]);
+  return (tag) => resolve(tag)?.id ?? null;
 }
 
 /** The concept when `exact` is set, plus those reached by following each named relation from it. */
@@ -316,7 +322,8 @@ export function listConcepts(db: DB, args: { query?: string; scheme?: string; wi
 /**
  * Every concept that isn't retired, with its quote count, and the relations between them: the concept
  * graph in one piece, for the map. `source` is where a concept came from (`drupal:kid:N` for the old
- * site's), which the map uses to place concepts as the old site's layout did.
+ * site's), which the map uses to place concepts as the old site's layout did. A relation names its ends by
+ * slug, within its `scheme`; one between two schemes is left out here, and shown on each concept's own page.
  */
 export function conceptGraph(db: DB) {
   const concepts = (db.prepare(`
@@ -326,19 +333,19 @@ export function conceptGraph(db: DB) {
     .all() as { slug: string; scheme: string; label: string; alt_labels: string; status: string; source: string | null; quotes: number }[])
     .map((c) => ({ ...c, alt_labels: json<string[]>(c.alt_labels, []) }));
   const relations = db.prepare(`
-    SELECT a.slug AS "from", b.slug AS "to", r.type FROM concept_relations r
-    JOIN concepts a ON a.id = r.from_id JOIN concepts b ON b.id = r.to_id
-    WHERE a.status != 'retired' AND b.status != 'retired' ORDER BY a.slug, b.slug, r.type`).all() as { from: string; to: string; type: string }[];
+    SELECT s.slug AS scheme, a.slug AS "from", b.slug AS "to", r.type FROM concept_relations r
+    JOIN concepts a ON a.id = r.from_id JOIN concepts b ON b.id = r.to_id AND b.scheme_id = a.scheme_id JOIN schemes s ON s.id = a.scheme_id
+    WHERE a.status != 'retired' AND b.status != 'retired' ORDER BY s.slug, a.slug, b.slug, r.type`).all() as { scheme: string; from: string; to: string; type: string }[];
   return { concepts, relations };
 }
 
 export function getConcept(db: DB, name: string) {
   const c = findConcept(db, name);
   const row = db.prepare("SELECT definition, alt_labels, close_match, synset, status, source FROM concepts WHERE id = ?").get(c.id) as Record<string, string | null>;
-  const relations = db.prepare(`SELECT r.type, o.slug, o.label FROM concept_relations r JOIN concepts o ON o.id = r.to_id WHERE r.from_id = ? ORDER BY r.type, o.label`)
-    .all(c.id) as { type: string; slug: string; label: string }[];
-  const grouped: Record<string, { slug: string; label: string }[]> = {};
-  for (const r of relations) (grouped[RELATION_LABEL[r.type]] ??= []).push({ slug: r.slug, label: r.label });
+  const relations = db.prepare(`SELECT r.type, s.slug AS scheme, o.slug, o.label FROM concept_relations r JOIN concepts o ON o.id = r.to_id JOIN schemes s ON s.id = o.scheme_id
+    WHERE r.from_id = ? ORDER BY r.type, o.label`).all(c.id) as { type: string; scheme: string; slug: string; label: string }[];
+  const grouped: Record<string, { scheme: string; slug: string; label: string }[]> = {};
+  for (const r of relations) (grouped[RELATION_LABEL[r.type]] ??= []).push({ scheme: r.scheme, slug: r.slug, label: r.label });
   const count = (ids: number[]) => (db.prepare(`SELECT COUNT(DISTINCT t.quote_id) FROM quote_tags t JOIN quotes q ON q.id = t.quote_id
     WHERE q.status != 'unparsed' AND t.concept_id IN (${ids.map(() => "?").join(",")})`).pluck().get(...ids) as number);
   return {
@@ -458,8 +465,12 @@ export function searchQuotes(db: DB, args: SearchArgs) {
   return { total, offset, limit, quotes: rows.map((r) => present(db, r, r.snippet as string | null)), ...(works ? { works } : {}) };
 }
 
+/** A tag's or mark's concept as conceptKey names it, in SQL: c is the concept and s its scheme. */
+const CONCEPT_KEY = `CASE WHEN s.slug = '${HOME_SCHEME}' THEN c.slug ELSE s.slug || ':' || c.slug END`;
+
 function tagsOf(db: DB, quoteId: number) {
-  return db.prepare(`SELECT t.tag, c.slug AS concept, t.origin FROM quote_tags t LEFT JOIN concepts c ON c.id = t.concept_id WHERE t.quote_id = ? ORDER BY t.tag`)
+  return db.prepare(`SELECT t.tag, ${CONCEPT_KEY} AS concept, t.origin FROM quote_tags t LEFT JOIN concepts c ON c.id = t.concept_id LEFT JOIN schemes s ON s.id = c.scheme_id
+    WHERE t.quote_id = ? ORDER BY t.tag`)
     .all(quoteId) as { tag: string; concept: string | null; origin: string }[];
 }
 
@@ -494,7 +505,8 @@ export function getQuote(db: DB, id: number) {
     comment: (q.comment as string) ?? null,
     source_url: (q.source_url as string) ?? null,
     suspect_words: json<unknown[]>(q.suspects as string, []),
-    kwic: db.prepare("SELECT k.phrase, k.tag, c.slug AS concept FROM quote_kwic k LEFT JOIN concepts c ON c.id = k.concept_id WHERE k.quote_id = ?").all(id),
+    kwic: db.prepare(`SELECT k.phrase, k.tag, ${CONCEPT_KEY} AS concept FROM quote_kwic k LEFT JOIN concepts c ON c.id = k.concept_id LEFT JOIN schemes s ON s.id = c.scheme_id
+      WHERE k.quote_id = ?`).all(id),
     origins: db.prepare("SELECT kind, ref, version, imported_at FROM quote_origins WHERE quote_id = ? ORDER BY kind, ref").all(id),
     edited: Boolean(q.edited),
     created_at: q.created_at, updated_at: q.updated_at,

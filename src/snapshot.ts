@@ -187,12 +187,13 @@ function fill(store: DB, snap: Database.Database, o: SnapshotOptions): void {
   for (const [scheme, intro] of Object.entries(o.collections)) insert("intros", { key: `collection:${scheme}`, ...intro });
   const graph = {
     concepts: concepts.map((c) => ({ slug: c.slug as string, scheme: schemes.find((s) => s.id === c.scheme_id)!.slug as string })),
-    relations: (snap.prepare(`SELECT a.slug AS "from", b.slug AS "to", r.type FROM relations r JOIN concepts a ON a.id = r.from_id JOIN concepts b ON b.id = r.to_id`).all()) as { from: string; to: string; type: string }[],
+    relations: snap.prepare(`SELECT s.slug AS scheme, a.slug AS "from", b.slug AS "to", r.type FROM relations r JOIN concepts a ON a.id = r.from_id
+      JOIN concepts b ON b.id = r.to_id AND b.scheme_id = a.scheme_id JOIN schemes s ON s.id = a.scheme_id`).all() as { scheme: string; from: string; to: string; type: string }[],
   };
   currentSets(store, o.sets).forEach((set, position) => {
     const scheme = schemes.find((s) => s.slug === set.scheme);
     if (!scheme) return;
-    const { members, missing } = resolveSet(set, graph as never);
+    const { members, missing } = resolveSet(set, graph);
     insert("sets", { slug: set.slug, scheme_id: scheme.id, label: set.label, description: set.description || null,
       // set_concepts has no order, so an ordered set's order goes with its definition; src/published.ts takes it out again.
       definition: JSON.stringify({ ...definitionOf(set), order: set.ordered ? members : undefined }), missing: JSON.stringify(missing), position });

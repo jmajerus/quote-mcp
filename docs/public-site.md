@@ -143,7 +143,7 @@ with a public hostname of its own in front of it.
 |---|---|
 | `/` | The front page: the introduction, counts, the collections, maps, starting points (concept sets), ways to browse, and at `quotes` a search box and the newest quotes. |
 | `/collections/<scheme>` | A collection: its introduction, counts, maps, sets, concepts, and works. |
-| `/concepts`, `/concepts/<slug>` | Concepts A to Z; a concept's definition, relations, sets, map link, and its quotes or the works that quote it. `?collection=` narrows the list. |
+| `/concepts`, `/concepts/<slug>` | Concepts A to Z; a concept outside `human-work` is at `/concepts/<scheme>:<slug>`, and its sets likewise; a concept's definition, relations, sets, map link, and its quotes or the works that quote it. `?collection=` narrows the list. |
 | `/sets/<slug>` | A concept set: its concepts, and at `quotes` its quotes. |
 | `/works`, `/works/<id>` | Works by first author; a work's concepts and, at `quotes`, its quotes in page order. `?collection=` narrows the list. |
 | `/quotes/<id>` | At `quotes`: a quote, its source and concepts, and how to cite it. |
@@ -158,7 +158,7 @@ fields are a contract with the maps: add fields, but keep the routes and existin
 
 | Route | What it is |
 |---|---|
-| `GET /api/graph` | Every concept (with its quote count and `source`) and every relation. |
+| `GET /api/graph` | Every concept (with its quote count and `source`) and every relation within a scheme, with the `scheme` its two slugs are in. |
 | `GET /api/concepts/<slug>` | One concept, as `get_concept` returns it; `scheme:slug` works too. |
 | `GET /api/concepts/<slug>/quotes` | Its quotes and notes; `narrower=false`, `limit` (up to 100), `offset`. |
 | `GET /api/sets` | The concept sets, with how many concepts each has and any `missing` slugs. |

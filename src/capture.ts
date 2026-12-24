@@ -4,7 +4,7 @@ import { ToolError } from "./common.js";
 import { type DB, NEXT_QUOTE_ID, getMeta, now, setMeta } from "./db.js";
 import { type WorkCorrection, correctWork, creators } from "./import.js";
 import { citedKey, citekeyOf } from "./csl.js";
-import { type LocatorKind, calibreSource, chapterLocator, currentAnchor, getQuote, locatorText, parseLocator, structuralLocator } from "./queries.js";
+import { type LocatorKind, calibreSource, chapterLocator, conceptTags, currentAnchor, getQuote, locatorText, parseLocator, structuralLocator } from "./queries.js";
 import { gradeOfFlags } from "./parse.js";
 import { type ClientSeen, corpusGenerative, readProvenance, stamp as provenanceStamp } from "./provenance.js";
 import { lettersOf, quoteKey, yearOf } from "./text.js";
@@ -646,13 +646,8 @@ export function zoteroRefresher(writer: () => DB, env: NodeJS.ProcessEnv = proce
   return () => (running ??= run().finally(() => { running = undefined; }));
 }
 
-/** Tags resolve to concepts by label, then alternative label, then slug, ignoring case, as the import does. */
-export function conceptOf(db: DB, tag: string): number | null {
-  const t = tag.toLowerCase();
-  const rows = db.prepare("SELECT id, slug, label, alt_labels FROM concepts WHERE status != 'retired'").all() as { id: number; slug: string; label: string; alt_labels: string }[];
-  return rows.find((c) => c.label.toLowerCase() === t)?.id ?? rows.find((c) => (JSON.parse(c.alt_labels) as string[]).some((a) => a.toLowerCase() === t))?.id
-    ?? rows.find((c) => c.slug === t)?.id ?? null;
-}
+/** The concept a tag names, as the import resolves it (tagResolver). */
+export const conceptOf = (db: DB, tag: string): number | null => conceptTags(db)(tag);
 
 /** Where corpus-mcp starts looking: the page, or the first of a range ("211-212"). */
 const pageOf = (page: string | undefined) => {

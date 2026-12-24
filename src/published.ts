@@ -1,4 +1,4 @@
-import { RELATION_LABEL, RELATION_TYPE, ToolError, ftsQuery, relatedIds, type SearchRelation } from "./common.js";
+import { RELATION_LABEL, RELATION_TYPE, ToolError, ftsQuery, pickConcept, relatedIds, type SearchRelation } from "./common.js";
 import type { Intro } from "./intro.js";
 
 /**
@@ -163,8 +163,7 @@ export class Published {
     const rows = await this.store.all<{ id: number; scheme: string; slug: string; label: string; alt_labels: string; former_slugs: string }>(
       `SELECT c.id, s.slug AS scheme, c.slug, c.label, c.alt_labels, c.former_slugs FROM concepts c JOIN schemes s ON s.id = c.scheme_id
       WHERE (? IS NULL OR s.slug = ?) AND (c.slug = ? OR lower(c.label) = ? OR instr(lower(c.alt_labels), ?) > 0 OR instr(c.former_slugs, ?) > 0)`, [scheme, scheme, n, n, n, n]);
-    const hit = rows.find((c) => c.slug === n || c.label.toLowerCase() === n) ?? rows.find((c) => json<string[]>(c.alt_labels, []).some((a) => a.toLowerCase() === n))
-      ?? rows.find((c) => json<string[]>(c.former_slugs, []).includes(n));
+    const hit = pickConcept(rows, n);
     if (!hit) throw new ToolError(`No concept "${name}".`);
     return { id: hit.id, scheme: hit.scheme, slug: hit.slug, label: hit.label };
   }
@@ -191,11 +190,12 @@ export class Published {
     const c = await this.findConcept(name);
     const [row, relations, narrower] = await Promise.all([
       this.store.get("SELECT definition, alt_labels, wordnet, status, source FROM concepts WHERE id = ?", [c.id]),
-      this.store.all<{ type: string; slug: string; label: string }>("SELECT r.type, o.slug, o.label FROM relations r JOIN concepts o ON o.id = r.to_id WHERE r.from_id = ? ORDER BY r.type, o.label", [c.id]),
+      this.store.all<{ type: string; scheme: string; slug: string; label: string }>(`SELECT r.type, s.slug AS scheme, o.slug, o.label FROM relations r JOIN concepts o ON o.id = r.to_id
+        JOIN schemes s ON s.id = o.scheme_id WHERE r.from_id = ? ORDER BY r.type, o.label`, [c.id]),
       this.withNarrower(c.id),
     ]);
-    const grouped: Record<string, { slug: string; label: string }[]> = {};
-    for (const r of relations) (grouped[RELATION_LABEL[r.type] ?? r.type] ??= []).push({ slug: r.slug, label: r.label });
+    const grouped: Record<string, { scheme: string; slug: string; label: string }[]> = {};
+    for (const r of relations) (grouped[RELATION_LABEL[r.type] ?? r.type] ??= []).push({ scheme: r.scheme, slug: r.slug, label: r.label });
     const [own, all] = await Promise.all([this.count([c.id]), this.count(narrower)]);
     return {
       concept: {
@@ -206,14 +206,15 @@ export class Published {
     };
   }
 
-  /** Every concept, with its count of public records, and every relation: /api/graph's shape. */
+  /** Every concept, with its count of public records, and every relation within a scheme: /api/graph's shape. */
   graph() {
     return this.once("graph", async () => {
       const [n, concepts, relations] = await Promise.all([
         this.conceptCounts(),
         this.store.all("SELECT c.id, c.slug, s.slug AS scheme, c.label, c.alt_labels, c.status, c.source FROM concepts c JOIN schemes s ON s.id = c.scheme_id ORDER BY s.slug, c.slug"),
-        this.store.all<{ from: string; to: string; type: string }>(`SELECT a.slug AS "from", b.slug AS "to", r.type FROM relations r JOIN concepts a ON a.id = r.from_id
-          JOIN concepts b ON b.id = r.to_id ORDER BY a.slug, b.slug, r.type`),
+        this.store.all<{ scheme: string; from: string; to: string; type: string }>(`SELECT s.slug AS scheme, a.slug AS "from", b.slug AS "to", r.type FROM relations r
+          JOIN concepts a ON a.id = r.from_id JOIN concepts b ON b.id = r.to_id AND b.scheme_id = a.scheme_id JOIN schemes s ON s.id = a.scheme_id
+          ORDER BY s.slug, a.slug, b.slug, r.type`),
       ]);
       return {
         concepts: concepts.map(({ id, alt_labels, ...c }) => ({ ...c, alt_labels: json<string[]>(alt_labels, []), quotes: n.get(id as number) ?? 0 })) as
@@ -373,7 +374,7 @@ export class Published {
         slug: t.slug as string, scheme: t.scheme as string, label: t.label as string, description: (t.description as string) ?? null,
         definition, missing: json<string[]>(t.missing, []),
         concepts,
-        relations: graph.relations.filter((r) => inSet.has(r.from) && inSet.has(r.to)),
+        relations: graph.relations.filter((r) => r.scheme === t.scheme && inSet.has(r.from) && inSet.has(r.to)),
       },
       conceptIds: members.map((m) => m.id),
     };
