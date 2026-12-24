@@ -12,15 +12,17 @@ import { type D1Database, d1Store } from "./d1.js";
  * LAN preview runs, with D1 in place of better-sqlite3. The maps' own files are quote-atlas's, on its own
  * route for /map/*; this Worker only sends a bare /map there.
  *
- * Responses can be cached for a minute; each carries the snapshot's hash as its ETag, so a revalidation
- * that finds nothing published since is a 304. A Worker's responses aren't kept by Cloudflare's cache on
+ * Responses can be cached for a minute; each carries the snapshot's hash and the Worker's version as its ETag, so a
+ * revalidation that finds nothing published or deployed since is a 304. A Worker's responses aren't kept by Cloudflare's cache on
  * their own, and a page reads thousands of rows (D1's free tier allows five million a day), so the Worker
- * keeps each page and API answer in the colo's cache itself, under the snapshot's hash: past the first
- * view, a request reads only the snapshot's meta, and a new publish is a new hash, so nothing goes stale.
+ * keeps each page and API answer in the colo's cache itself, under the same two: past the first
+ * view, a request reads only the snapshot's meta, and a new publish or deploy is a new key, so nothing goes stale.
  */
 
 export interface Env {
   DB: D1Database;
+  /** The deployed version (wrangler.jsonc's version_metadata); absent in the tests. */
+  VERSION?: { id: string };
 }
 
 /** The part of the Worker's context the cache needs: a write that can finish after the response. */
@@ -31,7 +33,7 @@ export interface Context {
 /** The colo's cache, which the Worker runtime has and Node (the tests) doesn't. */
 const edge = (): Cache | undefined => (globalThis as { caches?: { default?: Cache } }).caches?.default;
 
-/** How long a colo keeps a snapshot's answer; the hash in its key retires it sooner when there's a new one. */
+/** How long a colo keeps an answer; its key retires it sooner when there's a new snapshot or a new version of the Worker. */
 const KEEP = 86400;
 
 /** Search is the one part of the site without bounds, so crawlers are asked to leave it alone. */
@@ -66,12 +68,14 @@ export async function handle(request: Request, env: Env, ctx?: Context): Promise
 
   const p = await published(env);
   if (!p) return text(503, NOT_PUBLISHED, { "retry-after": "60" });
-  const etag = `W/"${p.hash.slice(0, 20)}"`;
+  // What an answer depends on: the data, and the code that renders it.
+  const edition = [p.hash.slice(0, 20), env.VERSION?.id].filter(Boolean).join("-");
+  const etag = `W/"${edition}"`;
   const cache = { "cache-control": "public, max-age=60", etag, "x-content-type-options": "nosniff" };
   if (request.headers.get("if-none-match")?.split(/\s*,\s*/).includes(etag)) return new Response(null, { status: 304, headers: cache });
 
   // Always a GET, so a HEAD finds what a GET kept.
-  const key = new Request(`${url.origin}/__snapshot/${p.hash.slice(0, 20)}${url.pathname}${url.search}`);
+  const key = new Request(`${url.origin}/__snapshot/${edition}${url.pathname}${url.search}`);
   const kept = await edge()?.match(key);
   if (kept) return new Response(request.method === "HEAD" ? null : kept.body, { status: kept.status, headers: { ...Object.fromEntries(kept.headers), ...cache } });
 

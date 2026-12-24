@@ -18,5 +18,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  // The version is part of each cached page's key, so a deploy shows at once (worker/index.ts).
+  "version_metadata": { "binding": "VERSION" },
   "observability": { "enabled": true }
 }

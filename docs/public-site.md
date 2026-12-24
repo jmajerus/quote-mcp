@@ -121,9 +121,8 @@ when the LAN is down.
   queued for the next tick, and the "published" marker is written last, so readers never see half a
   publication. `npm run quotes -- publish` runs one tick by hand; `publish --status` shows the queue.
 - **Caching.** D1's free tier allows five million rows read a day, and a page reads thousands, so the Worker
-  keeps each page and API answer in Cloudflare's cache under the snapshot's hash. Past a page's first view in a
-  data centre, a request reads only the snapshot's `meta`; a new publication is a new hash, so nothing goes
-  stale. `/robots.txt` asks crawlers to leave `/search` and `/api/` alone, since every search is new.
+  keeps each page and API answer in Cloudflare's cache under the snapshot's hash and the Worker's version, so a publish or a deploy retires it. Past a page's first view in a
+  data centre, a request reads only the snapshot's `meta`. `/robots.txt` asks crawlers to leave `/search` and `/api/` alone, since every search is new.
 - **Settings.** The server needs `QUOTE_D1_PROXY_URL` and `QUOTE_D1_PROXY_TOKEN` (see
   [Operations](operations.md#settings)).
 - **Deploying the Worker.** Deploy Quotes → Deploy the public Worker (`npm run worker:deploy`). A deploy of

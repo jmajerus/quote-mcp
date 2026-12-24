@@ -135,6 +135,23 @@ describe("the Worker", () => {
     expect((await get(publish({ intro: readIntro("# Changed") }).env, "/", { headers: { "if-none-match": etag } })).status).toBe(200);
   });
 
+  it("serves a new version's pages at once, from neither the colo's cache nor a browser's", async () => {
+    const kept = new Map<string, Response>();
+    vi.stubGlobal("caches", { default: { match: async (r: Request) => kept.get(r.url)?.clone(), put: async (r: Request, res: Response) => { kept.set(r.url, res); } } });
+    const { env } = publish();
+    const visit = async (id: string, headers: Record<string, string> = {}) => {
+      const writes: Promise<unknown>[] = [];
+      const res = await handle(new Request("https://quotes.example/concepts", { headers }), { ...env, VERSION: { id } }, { waitUntil: (w) => { writes.push(w); } });
+      await Promise.all(writes);
+      return res;
+    };
+    const etag = (await visit("one")).headers.get("etag")!;
+    expect((await visit("one", { "if-none-match": etag })).status).toBe(304);
+    expect(kept.size).toBe(1);
+    expect((await visit("two", { "if-none-match": etag })).status).toBe(200);
+    expect(kept.size).toBe(2);
+  });
+
   it("keeps pages in the colo's cache under the snapshot's hash, so a second view reads only the meta", async () => {
     const kept = new Map<string, Response>();
     vi.stubGlobal("caches", { default: { match: async (r: Request) => kept.get(r.url)?.clone(), put: async (r: Request, res: Response) => { kept.set(r.url, res); } } });
