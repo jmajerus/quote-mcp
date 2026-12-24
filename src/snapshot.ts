@@ -10,6 +10,7 @@ import { citeQuote, currentAnchor, locatorText, workSummary } from "./queries.js
 import { HELD_SQL, refreshSentences } from "./selection.js";
 import { type ConceptSet, currentSets, definitionOf, resolveSet } from "./sets.js";
 import type { Intro } from "./intro.js";
+import { takeLock } from "./lock.js";
 
 /**
  * The public snapshot: what the public site may show, copied out of the store into a SQLite database of
@@ -187,12 +188,13 @@ function fill(store: DB, snap: Database.Database, o: SnapshotOptions): void {
   for (const [scheme, intro] of Object.entries(o.collections)) insert("intros", { key: `collection:${scheme}`, ...intro });
   const graph = {
     concepts: concepts.map((c) => ({ slug: c.slug as string, scheme: schemes.find((s) => s.id === c.scheme_id)!.slug as string })),
-    relations: (snap.prepare(`SELECT a.slug AS "from", b.slug AS "to", r.type FROM relations r JOIN concepts a ON a.id = r.from_id JOIN concepts b ON b.id = r.to_id`).all()) as { from: string; to: string; type: string }[],
+    relations: snap.prepare(`SELECT s.slug AS scheme, a.slug AS "from", b.slug AS "to", r.type FROM relations r JOIN concepts a ON a.id = r.from_id
+      JOIN concepts b ON b.id = r.to_id AND b.scheme_id = a.scheme_id JOIN schemes s ON s.id = a.scheme_id`).all() as { scheme: string; from: string; to: string; type: string }[],
   };
   currentSets(store, o.sets).forEach((set, position) => {
     const scheme = schemes.find((s) => s.slug === set.scheme);
     if (!scheme) return;
-    const { members, missing } = resolveSet(set, graph as never);
+    const { members, missing } = resolveSet(set, graph);
     insert("sets", { slug: set.slug, scheme_id: scheme.id, label: set.label, description: set.description || null,
       // set_concepts has no order, so an ordered set's order goes with its definition; src/published.ts takes it out again.
       definition: JSON.stringify({ ...definitionOf(set), order: set.ordered ? members : undefined }), missing: JSON.stringify(missing), position });
@@ -231,19 +233,14 @@ const LOCK_WAIT_MS = 4 * 60_000;
 /**
  * Runs a build of the snapshot at `file` while no other process builds it. The server's rebuilds, imports, and
  * deploys each run in a process of their own; without this, one that read the store earlier could finish last and
- * put back what a newer one had changed. The lock is a write transaction on an empty database beside the snapshot,
- * so the system lets go of it however the process ends.
+ * put back what a newer one had changed.
  */
 function alone<T>(file: string, build: () => T): T {
-  const lock = new Database(`${file}.lock`, { timeout: LOCK_WAIT_MS });
+  const release = takeLock(`${file}.lock`, LOCK_WAIT_MS, `Another build of ${file} has been running for ${LOCK_WAIT_MS / 60_000} minutes.`);
   try {
-    lock.exec("BEGIN IMMEDIATE");
     return build();
-  } catch (error) {
-    if ((error as { code?: string }).code === "SQLITE_BUSY" && !lock.inTransaction) throw new Error(`Another build of ${file} has been running for ${LOCK_WAIT_MS / 60_000} minutes.`);
-    throw error;
   } finally {
-    lock.close();
+    release();
   }
 }
 

@@ -34,7 +34,7 @@ Every argument is optional, and they combine.
 | Argument | What it does |
 |---|---|
 | `query` | Words or `"quoted phrases"`, looked for in what a quote says and its comment, not its tags. Words are ANDed; a trailing `*` matches the start of a word. Results are ranked, with matches in `«»` in the snippet. |
-| `concept` | A concept by label, alternative label, slug, or `scheme:slug`. Narrower concepts are included unless `narrower` is `false`. |
+| `concept` | A concept by label, alternative label, slug, or `scheme:slug`. A bare name two schemes have means `human-work`'s. Narrower concepts are included unless `narrower` is `false`. |
 | `set` | A concept set's slug (see [Concepts](concepts.md)): only quotes tagged with one of its concepts. |
 | `tag` | An exact tag, including tags that aren't concepts. |
 | `author` | Part of an author's name, a chapter author, or an attribution. |

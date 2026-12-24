@@ -14,6 +14,26 @@ a merged concept's tags are re-pointed to the concept that replaced it, with his
 drops out of search, the maps, and the public site, and an old slug keeps resolving after a slug change. A tag
 that isn't a concept is proposed to terminology-mcp from the worklist, with the quote as evidence.
 
+### Following another scheme
+
+The store follows the schemes in `QUOTE_TERMS_SCHEMES`, `human-work` alone unless it says more:
+
+1. In terminology-mcp, set the scheme's slugs to be unique across the scheme, as the store's are. A scheme whose
+   slugs are unique only among siblings isn't followed: `quote-mcp terms` and `/health` say so (`slug-scope`).
+2. In `/etc/quote-mcp/env`, set `QUOTE_TERMS_SCHEMES=human-work,peace-studies`. `quote-mcp terms` is a dry run of
+   what each scheme would bring.
+3. Restart `quote-mcp.service`. The next pass brings the scheme's concepts and sets, then follows it.
+4. Give its collection an introduction, if its label and description aren't enough (see [Collections](#collections)).
+
+Each scheme has its own cursor, so a change held in one doesn't stop the others. Taking a scheme off the list
+stops following it, and leaves its concepts as they are.
+
+Two schemes can have a concept of the same name. A bare name, in a tag, a search, or a link, then means
+`human-work`'s, including by an alternative label, so following another scheme never changes what a tag means.
+The other scheme's concept is written `scheme:name`, such as `peace-studies:conflict`; the capture and edit pages
+write it that way when they need to. Concepts and sets outside `human-work` always have `scheme:slug` in their
+links.
+
 ## Collections
 
 To readers of the public site, each scheme is a *collection*: the human side of work is one, and quotes from

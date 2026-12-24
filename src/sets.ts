@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import { z } from "zod";
 import type { DB } from "./db.js";
-import { RELATION_LABEL, ToolError, conceptGraph } from "./queries.js";
+import { conceptKey } from "./common.js";
+import { RELATION_LABEL, ToolError, conceptGraph, conceptTags } from "./queries.js";
 
 /**
  * Named concept sets: a part of one scheme, for a map or a theme to draw on, and for search. terminology-mcp
@@ -82,7 +83,11 @@ export type SetView = Omit<ConceptSet, "around" | "description"> & {
 interface SetRow { id: string; scheme: string; slug: string; label: string; description: string | null; ordered: number; members: string; recipe: string | null; former_slugs: string }
 interface Recipe { concepts?: string[]; narrower?: string[]; around?: AroundRule[]; exclude?: string[] }
 
-/** The sets the subscriber keeps in the store, by slug, with concepts named by slug; an id with no concept here stays as it is, and shows as missing. */
+/**
+ * The sets the subscriber keeps in the store, by slug, with concepts named by slug; an id with no concept here stays as
+ * it is, and shows as missing. Two schemes' sets can share a slug, so one outside human-work goes by scheme:slug, as its
+ * concepts do (conceptKey).
+ */
 export function storedSets(db: DB): SetView[] {
   const rows = db.prepare("SELECT * FROM concept_sets ORDER BY slug").all() as SetRow[];
   if (!rows.length) return [];
@@ -92,7 +97,8 @@ export function storedSets(db: DB): SetView[] {
   const some = <T>(list: T[] | undefined) => (list?.length ? list : undefined);
   const view = (row: SetRow, path: string[]): SetView => {
     const recipe = JSON.parse(row.recipe ?? "null") as Recipe | null;
-    const base = { slug: row.slug, scheme: row.scheme, label: row.label, description: row.description, ordered: !!row.ordered, formerSlugs: JSON.parse(row.former_slugs) as string[] };
+    const base = { slug: conceptKey(row), scheme: row.scheme, label: row.label, description: row.description, ordered: !!row.ordered,
+      formerSlugs: (JSON.parse(row.former_slugs) as string[]).map((slug) => conceptKey({ scheme: row.scheme, slug })) };
     if (recipe) {
       return { ...base, concepts: some(recipe.concepts?.map(slugOf)), narrower: some(recipe.narrower?.map(slugOf)), exclude: some(recipe.exclude?.map(slugOf)),
         around: some(recipe.around?.map((r) => ({ ...r, term: slugOf(r.term) }))) };
@@ -117,7 +123,7 @@ export function findSet(sets: SetView[], name: string): SetView {
   return set;
 }
 
-type Graph = Pick<ReturnType<typeof conceptGraph>, "relations"> & { concepts: { slug: string; scheme: string }[] };
+interface Graph { concepts: { slug: string; scheme: string }[]; relations: { scheme: string; from: string; to: string; type: string }[] }
 
 const ALL_TYPES = Object.values(RELATION_LABEL);
 
@@ -126,7 +132,7 @@ export function resolveSet(set: SetView, graph: Graph): { members: string[]; mis
   const inScheme = new Set(graph.concepts.filter((c) => c.scheme === set.scheme).map((c) => c.slug));
   const next = new Map<string, { to: string; type: string }[]>();
   for (const r of graph.relations) {
-    if (!inScheme.has(r.from) || !inScheme.has(r.to)) continue;
+    if (r.scheme !== set.scheme || !inScheme.has(r.from) || !inScheme.has(r.to)) continue;
     (next.get(r.from) ?? next.set(r.from, []).get(r.from)!).push({ to: r.to, type: RELATION_LABEL[r.type] ?? r.type });
   }
   const missing = new Set<string>();
@@ -212,7 +218,7 @@ export function setGraph(db: DB, file: ConceptSet[], name: string) {
   const place = new Map(members.map((slug, i) => [slug, i]));
   const concepts = graph.concepts.filter((c) => c.scheme === set.scheme && place.has(c.slug));
   if (set.ordered) concepts.sort((a, b) => place.get(a.slug)! - place.get(b.slug)!);
-  const relations = graph.relations.filter((r) => place.has(r.from) && place.has(r.to));
+  const relations = graph.relations.filter((r) => r.scheme === set.scheme && place.has(r.from) && place.has(r.to));
   return { ...about(set), definition: definitionOf(set), missing, concepts, relations };
 }
 
@@ -226,13 +232,18 @@ export interface CaptureSpace {
 
 /**
  * The spaces a person picks concepts from. A scheme is the space of every concept in it. A concept set is a
- * smaller space that names some of those concepts. A concept in a set stays in the scheme as well.
+ * smaller space that names some of those concepts. A concept in a set stays in the scheme as well. What's picked is
+ * kept as the tag, so a concept whose label would resolve to another scheme's is offered as scheme:slug.
  */
 export function captureSpaces(db: DB, file: ConceptSet[] = []): CaptureSpace[] {
   const graph = conceptGraph(db);
   const schemeLabel = new Map((db.prepare("SELECT slug, label FROM schemes").all() as { slug: string; label: string }[]).map((s) => [s.slug, s.label]));
   const concept = new Map(graph.concepts.map((c) => [`${c.scheme}:${c.slug}`, c]));
-  const entry = (c: { label: string; alt_labels: string[] }) => ({ label: c.label, hint: c.alt_labels.join(", ") });
+  const resolve = conceptTags(db);
+  const ids = new Map((db.prepare("SELECT c.id, s.slug || ':' || c.slug AS key FROM concepts c JOIN schemes s ON s.id = c.scheme_id").all() as { id: number; key: string }[]).map((c) => [c.key, c.id]));
+  const entry = (c: { scheme: string; slug: string; label: string; alt_labels: string[] }) => ({
+    label: resolve(c.label) === ids.get(`${c.scheme}:${c.slug}`) ? c.label : `${c.scheme}:${c.slug}`, hint: c.alt_labels.join(", "),
+  });
   const byScheme = new Map<string, { label: string; hint: string }[]>();
   for (const c of graph.concepts) {
     const list = byScheme.get(c.scheme) ?? [];

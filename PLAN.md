@@ -561,7 +561,8 @@ serves and never writes.
   home server, the site stays up when the LAN or the tunnel is down, and
   Cloudflare caches it near readers. The cost is a second runtime and a site
   a little behind the store: seconds after a snapshot is rebuilt, which
-  happens after each import (every 30 minutes) and on deploy.
+  happens after each import (every 30 minutes, or on request), on deploy, and
+  after a write through the server or a change to the concepts.
 - **The snapshot** (built 2026-10-28, `src/snapshot.ts`). A SQLite database
   of public records only, built from the store with `src/public.ts`'s rules
   (the level and notes settings decide what goes in) and written beside the
@@ -757,7 +758,8 @@ serves and never writes.
   and tags?
 - **Concepts and the living taxonomy.** Settled 2026-11-01: terminology-mcp
   holds `human-work` as a scheme of its own, beside the subject
-  vocabularies, and Quote MCP follows it. Links between the schemes are
+  vocabularies, and Quote MCP follows it, and other schemes beside it
+  (`QUOTE_TERMS_SCHEMES`, 2026-12-23). Links between the schemes are
   terminology-mcp's to make.
 - **Kindle locations.** Keep them as a locator kind, and re-locate them when
   the book reaches Calibre? They can't be converted to pages reliably.

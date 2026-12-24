@@ -1,15 +1,20 @@
 import Database from "better-sqlite3";
+import { HOME_SCHEME } from "./common.js";
 import { type DB, getMeta, now, setMeta } from "./db.js";
-import { SCHEME } from "./import.js";
+import { SCHEME, resolvePendingTags } from "./import.js";
 import { type ConceptSet, storedSets } from "./sets.js";
 import { type WordnetLookup, refreshSynsets, wordnetConfig, wordnetLookup } from "./wordnet.js";
 
 /**
- * Follows terminology-mcp's `human-work` scheme, which is the master of its concepts, labels, slugs,
- * definitions, and relations; the store's concepts and concept_relations for the scheme are its replica
+ * Follows schemes in terminology-mcp (QUOTE_TERMS_SCHEMES; `human-work` unless it says more), which is the
+ * master of their concepts, labels, slugs, definitions, and relations; the store's concepts and
+ * concept_relations for a scheme are its replica
  * (docs/dev-briefs/human-work-from-terminology-mcp.md, on Concept Clusters' subjectsSubscriber). The
  * contract is terminology-mcp's docs/following-changes.md: bootstrap from the scheme's state once, then
  * apply the numbered changes after the cursor, in order, and report how far it got.
+ *
+ * Each scheme has its own cursor, so one held at a change doesn't stop the others, and a scheme added to the
+ * list bootstraps on the next pass. They're reported as one subscriber, through the least far of them.
  *
  * Each change is applied in one transaction with the cursor, so a pass that stops part-way resumes at
  * the right change. Replacing each touched concept with the change's term snapshots is enough to stay
@@ -26,18 +31,18 @@ import { type WordnetLookup, refreshSynsets, wordnetConfig, wordnetLookup } from
  * rewrites the definitions that name the merged term. A set names its terms by id, so it needs no hold: an id
  * that isn't a live concept here is left out of it and reported as missing (src/sets.ts).
  *
- * The bootstrap matches terms to concepts by the `quote-mcp:human-work:<slug>` alias that terminology-mcp's
- * import gave them, and refuses to apply if a slug differs, so public links never change by surprise.
+ * The bootstrap matches terms to concepts by the `quote-mcp:<scheme>:<slug>` alias that terminology-mcp's
+ * import gave them, and refuses to apply if a slug differs, so public links never change by surprise. It also
+ * refuses a scheme whose slugs aren't unique across it, as the store's are: the changelog keeps each change as
+ * it was, so a repeated slug would hold the cursor even after it was renamed.
  */
 
-export const SCHEME_ID = SCHEME.slug;
 export const SUBSCRIBER_ID = "quote-mcp";
 const SUBSCRIBER_LABEL = "Quote MCP";
 export const DEFAULT_TERMINOLOGY_BASE = "http://terminology-mcp.localdomain:8000";
 const ACTOR = "terminology-mcp";
-const CURSOR = `terminology:${SCHEME_ID}`;
-const SETS_SEEDED = `${CURSOR}:sets-seeded`;
-const ALIAS = `quote-mcp:${SCHEME_ID}:`;
+const cursorKey = (scheme: string) => `terminology:${scheme}`;
+const seededKey = (scheme: string) => `${cursorKey(scheme)}:sets-seeded`;
 export const TERMS_INTERVAL_MS = 60_000;
 const HEARTBEAT_MS = 5 * 60_000;
 
@@ -50,6 +55,7 @@ export interface TermSet {
   id: string; scheme: string; slug: string; label: string; description?: string | null; kind?: string; ordered?: boolean; members?: string[];
   recipe?: Record<string, unknown> | null; deleted?: boolean;
 }
+export interface TermScheme { id: string; label: string; description?: string | null; slugScope?: string }
 export interface Change { n: number; kind: string; terms?: string[]; after?: Term | null; afterTerms?: Term[]; afterSets?: TermSet[]; reason?: string | null }
 export interface Blocked { at: number; code: string; reason: string }
 export interface Cursor { log: string; through: number; blocked: Blocked | null }
@@ -64,6 +70,14 @@ export function terminologyConfig(env: NodeJS.ProcessEnv = process.env): { baseU
   return { baseUrl: (raw || DEFAULT_TERMINOLOGY_BASE).replace(/\/+$/, ""), timeoutMs: 10_000 };
 }
 
+/** The schemes to follow, from QUOTE_TERMS_SCHEMES (slugs, separated by commas); human-work alone when it's unset. */
+export function followedSchemes(env: NodeJS.ProcessEnv = process.env): string[] {
+  const schemes = [...new Set((env.QUOTE_TERMS_SCHEMES ?? "").split(",").map((s) => s.trim()).filter(Boolean))];
+  const bad = schemes.find((s) => !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(s));
+  if (bad) throw new Error(`QUOTE_TERMS_SCHEMES has "${bad}", which isn't a scheme's slug (${HOME_SCHEME},peace-studies, say).`);
+  return schemes.length ? schemes : [HOME_SCHEME];
+}
+
 export class TerminologyError extends Error {
   /** 0 when the server couldn't be reached. */
   constructor(readonly status: number, message: string, readonly body: Record<string, unknown> | null = null) {
@@ -73,8 +87,8 @@ export class TerminologyError extends Error {
 
 export interface TerminologyClient {
   baseUrl: string;
-  state(): Promise<{ log: string; version: number; head?: number; terms: Term[]; sets?: TermSet[] }>;
-  changes(since: number): Promise<{ log: string; version: number; changes: Change[] }>;
+  state(scheme: string): Promise<{ log: string; version: number; head?: number; schemes?: TermScheme[]; terms: Term[]; sets?: TermSet[] }>;
+  changes(since: number, scheme: string): Promise<{ log: string; version: number; changes: Change[] }>;
   reportProgress(report: Record<string, unknown>): Promise<unknown>;
   propose(proposal: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
@@ -97,11 +111,10 @@ export function terminologyClient({ baseUrl, timeoutMs = 10_000, fetchImpl = fet
     }
     return body as never;
   };
-  const scheme = encodeURIComponent(SCHEME_ID);
   return {
     baseUrl,
-    state: () => request("GET", `/api/state?scheme=${scheme}`),
-    changes: (since) => request("GET", `/api/changes?since=${since}&scheme=${scheme}`),
+    state: (scheme) => request("GET", `/api/state?scheme=${encodeURIComponent(scheme)}`),
+    changes: (since, scheme) => request("GET", `/api/changes?since=${since}&scheme=${encodeURIComponent(scheme)}`),
     reportProgress: (report) => request("POST", `/api/subscribers/${SUBSCRIBER_ID}/progress`, report),
     propose: (proposal) => request("POST", "/api/proposals", proposal),
   };
@@ -126,10 +139,13 @@ function fields(t: Term) {
   };
 }
 
-const inScheme = (t: Term) => !t.scheme || t.scheme === SCHEME_ID;
-const aliasSlug = (t: Term) => t.aliases?.find((a) => a.startsWith(ALIAS))?.slice(ALIAS.length) ?? null;
-/** The term snapshots a change carries: every touched term's, or the new term's for an addition. */
-const snapshotsOf = (c: Change) => (c.afterTerms ?? (c.after?.id ? [c.after] : [])).filter(inScheme);
+const inScheme = (scheme: string) => (t: Term) => !t.scheme || t.scheme === scheme;
+const aliasSlug = (t: Term, scheme: string) => {
+  const prefix = `quote-mcp:${scheme}:`;
+  return t.aliases?.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? null;
+};
+/** The scheme's term snapshots a change carries: every touched term's, or the new term's for an addition. */
+const snapshotsOf = (c: Change, scheme: string) => (c.afterTerms ?? (c.after?.id ? [c.after] : [])).filter(inScheme(scheme));
 
 class Hold extends Error {
   constructor(readonly code: string, reason: string) {
@@ -137,17 +153,33 @@ class Hold extends Error {
   }
 }
 
-function schemeId(db: DB): number {
-  const id = db.prepare("SELECT id FROM schemes WHERE slug = ?").pluck().get(SCHEME_ID) as number | undefined;
+function schemeId(db: DB, scheme: string): number {
+  const id = db.prepare("SELECT id FROM schemes WHERE slug = ?").pluck().get(scheme) as number | undefined;
   if (id !== undefined) return id;
-  return db.prepare("INSERT INTO schemes (slug, label, description, created_at) VALUES (?, ?, ?, ?) RETURNING id").pluck().get(SCHEME_ID, SCHEME.label, SCHEME.description, now()) as number;
+  const { label, description } = scheme === SCHEME.slug ? SCHEME : { label: scheme, description: null };
+  return db.prepare("INSERT INTO schemes (slug, label, description, created_at) VALUES (?, ?, ?, ?) RETURNING id").pluck().get(scheme, label, description, now()) as number;
+}
+
+/** What a scheme's name and description would change to, as a line for the log; none when they're the same. */
+function schemeChange(db: DB, scheme: string, about: TermScheme | undefined): string[] {
+  if (!about?.label) return [];
+  const row = db.prepare("SELECT label, description FROM schemes WHERE slug = ?").get(scheme) as { label: string; description: string | null } | undefined;
+  return row?.label === about.label && (row.description || null) === (about.description || null) ? [] : [`scheme ${scheme}: ${about.label}`];
+}
+
+/** Writes a scheme's name and description, adding the scheme if it's new here; readers see it as a collection. */
+function writeScheme(db: DB, scheme: string, about: TermScheme | undefined): string[] {
+  const lines = schemeChange(db, scheme, about);
+  const id = schemeId(db, scheme);
+  if (lines.length) db.prepare("UPDATE schemes SET label = ?, description = ? WHERE id = ?").run(about!.label, about!.description || null, id);
+  return lines;
 }
 
 const byTerm = (db: DB, termId: string) => db.prepare("SELECT * FROM concepts WHERE term_id = ?").get(termId) as Local | undefined;
 
 /** Overwrites the terms' concepts (adding new ones), then their relations. Throws Hold when one can't be written. */
-function writeTerms(db: DB, terms: Term[]): void {
-  const scheme = schemeId(db);
+function writeTerms(db: DB, terms: Term[], schemeSlug: string): void {
+  const scheme = schemeId(db, schemeSlug);
   const stamp = now();
   const update = db.prepare(`UPDATE concepts SET slug = @slug, label = @label, alt_labels = @alt_labels, definition = @definition, close_match = @close_match,
     status = @status, former_slugs = @former_slugs, source = COALESCE(@source, source), updated_at = @stamp WHERE term_id = @term_id`);
@@ -182,7 +214,8 @@ function writeTerms(db: DB, terms: Term[]): void {
     for (const r of t.relations ?? []) {
       const type = RELATION[r.type];
       if (!type) continue;
-      // A related or opposite term may be in another scheme, which isn't followed here. Broader stays in the scheme.
+      // A related or opposite term may be in another scheme. One that isn't here is skipped: when its scheme is followed,
+      // its own snapshot names this term too, and adds the relation. Broader stays in the scheme.
       const other = db.prepare("SELECT id FROM concepts WHERE term_id = ?").pluck().get(r.target) as number | undefined;
       if (other === undefined) continue;
       add.run(id, other, type);
@@ -208,8 +241,8 @@ function repoint(db: DB, from: Local, to: Local, why: string): number {
 }
 
 /** The sets in vocab/sets.json that name a slug of the scheme. */
-function setsNaming(sets: ConceptSet[], slug: string): string[] {
-  return sets.filter((s) => s.scheme === SCHEME_ID && [s.concepts, s.around, s.narrower, s.exclude].some((l) => l?.includes(slug))).map((s) => s.slug);
+function setsNaming(sets: ConceptSet[], slug: string, scheme: string): string[] {
+  return sets.filter((s) => s.scheme === scheme && [s.concepts, s.around, s.narrower, s.exclude].some((l) => l?.includes(slug))).map((s) => s.slug);
 }
 
 /** Writes a set's snapshot, keeping the slug it had as a former one; a deleted set's row goes. */
@@ -232,20 +265,20 @@ function writeSet(db: DB, set: TermSet): void {
 }
 
 /** Applies the set snapshots a change carries, whatever its kind; its `after` may be a term even on a set-changed, so only afterSets is read. */
-function applySets(db: DB, change: Change): string[] {
-  const sets = (change.afterSets ?? []).filter((s) => s.scheme === SCHEME_ID);
+function applySets(db: DB, change: Change, scheme: string): string[] {
+  const sets = (change.afterSets ?? []).filter((s) => s.scheme === scheme);
   for (const set of sets) writeSet(db, set);
   return sets.map((s) => `${change.kind}: set ${s.slug}${s.deleted ? " (deleted)" : ""}`);
 }
 
-/** Makes the store's sets exactly these (a bootstrap, or the one backfill), keeping former slugs of the ones that stay. */
-function replaceSets(db: DB, sets: TermSet[]): void {
+/** Makes the scheme's sets in the store exactly these (a bootstrap, or the one backfill), keeping former slugs of the ones that stay. */
+function replaceSets(db: DB, sets: TermSet[], scheme: string): void {
   const keep = new Set(sets.map((s) => s.id));
-  for (const id of db.prepare("SELECT id FROM concept_sets").pluck().all() as string[]) if (!keep.has(id)) db.prepare("DELETE FROM concept_sets WHERE id = ?").run(id);
+  for (const id of db.prepare("SELECT id FROM concept_sets WHERE scheme = ?").pluck().all(scheme) as string[]) if (!keep.has(id)) db.prepare("DELETE FROM concept_sets WHERE id = ?").run(id);
   for (const set of sets) writeSet(db, set);
 }
 
-const IGNORED = new Set(["scheme-added", "scheme-changed"]);
+const SCHEME_KINDS = new Set(["scheme-added", "scheme-changed"]);
 const SET_KINDS = new Set(["set-added", "set-changed", "set-deleted"]);
 const APPLIED = new Set(["imported", "added", "noted", "labelled", "updated", "moved", "slugged", "merged", "retired", "split"]);
 const quotes = (n: number) => `${n} quote${n === 1 ? "" : "s"}`;
@@ -254,11 +287,15 @@ const quotes = (n: number) => `${n} quote${n === 1 ? "" : "s"}`;
  * Applies one change to the store, or throws Hold for one that needs a person. Run it in a transaction:
  * a hold thrown after some writes leaves nothing behind. Returns a line for each thing it did.
  */
-export function applyChange(db: DB, change: Change, sets: ConceptSet[]): string[] {
+export function applyChange(db: DB, change: Change, sets: ConceptSet[], scheme: string = HOME_SCHEME): string[] {
   // These carry no terms to apply, but any change can carry sets, and a change passed isn't seen again.
-  if (IGNORED.has(change.kind) || SET_KINDS.has(change.kind)) return applySets(db, change);
+  if (SCHEME_KINDS.has(change.kind)) {
+    const about = change.after as TermScheme | null | undefined;
+    return [...(about?.id === scheme ? writeScheme(db, scheme, about) : []), ...applySets(db, change, scheme)];
+  }
+  if (SET_KINDS.has(change.kind)) return applySets(db, change, scheme);
   if (!APPLIED.has(change.kind)) throw new Hold("unknown-change", `Change kind "${change.kind}" isn't one Quote MCP knows`);
-  const terms = snapshotsOf(change);
+  const terms = snapshotsOf(change, scheme);
   const lines: string[] = [];
   const replacing: [Local, string][] = [];
   // The file names slugs, and is in effect only while the store has no sets of its own.
@@ -267,7 +304,7 @@ export function applyChange(db: DB, change: Change, sets: ConceptSet[]): string[
     const row = byTerm(db, t.id);
     if (!row) continue;
     if (row.slug !== t.slug) {
-      const named = setsNaming(fileSets, row.slug);
+      const named = setsNaming(fileSets, row.slug, scheme);
       if (named.length) throw new Hold("slug-in-sets", `The slug ${row.slug} became ${t.slug}, and vocab/sets.json names it (${named.join(", ")})`);
     }
     if (row.status === "retired" || t.status !== "retired") continue;
@@ -277,7 +314,7 @@ export function applyChange(db: DB, change: Change, sets: ConceptSet[]): string[
     if (change.kind !== "split" && into.length === 1) replacing.push([row, into[0]]);
     else if (used) throw new Hold("retire-ambiguous", `"${row.label}" was retired with ${into.length} replacements, and ${quotes(used)} use it: a person decides where they go`);
   }
-  writeTerms(db, terms);
+  writeTerms(db, terms, scheme);
   if (terms.length) lines.push(`${change.kind}: ${terms.map((t) => `${t.slug}${t.status === "retired" ? " (retired)" : ""}`).join(", ")}`);
   for (const [from, termId] of replacing) {
     const to = byTerm(db, termId);
@@ -285,7 +322,7 @@ export function applyChange(db: DB, change: Change, sets: ConceptSet[]): string[
     const n = repoint(db, from, to, `terminology-mcp change ${change.n} (${change.kind}): ${from.slug} became ${to.slug}`);
     if (n) lines.push(`re-pointed ${quotes(n)} from ${from.slug} to ${to.slug}`);
   }
-  lines.push(...applySets(db, change));
+  lines.push(...applySets(db, change, scheme));
   return lines;
 }
 
@@ -297,41 +334,44 @@ export class CursorMovedError extends Error {
   }
 }
 
-export function readCursor(db: DB): Cursor | null {
-  const value = getMeta(db, CURSOR);
+export function readCursor(db: DB, scheme: string = HOME_SCHEME): Cursor | null {
+  const value = getMeta(db, cursorKey(scheme));
   return value ? (JSON.parse(value) as Cursor) : null;
 }
 
 /** Writes the cursor if it's still at `expected` (null: there's none yet); call it in the transaction that applied the change. */
-function writeCursor(db: DB, cursor: Cursor, expected: number | null): void {
-  const current = readCursor(db);
+function writeCursor(db: DB, cursor: Cursor, expected: number | null, scheme: string): void {
+  const current = readCursor(db, scheme);
   if ((current?.through ?? null) !== expected || (current && current.log !== cursor.log)) throw new CursorMovedError();
-  setMeta(db, CURSOR, JSON.stringify(cursor));
+  setMeta(db, cursorKey(scheme), JSON.stringify(cursor));
 }
 
-export function clearCursor(db: DB): void {
-  db.prepare("DELETE FROM meta WHERE key = ?").run(CURSOR);
+export function clearCursor(db: DB, scheme: string = HOME_SCHEME): void {
+  db.prepare("DELETE FROM meta WHERE key = ?").run(cursorKey(scheme));
 }
 
 // --- Bootstrap -----------------------------------------------------------------------------------
 
-/** Problems that stop the bootstrap: applying it would change a slug, or attach a term to the wrong concept. */
-const BLOCKING = new Set(["slug-mismatch", "term-mismatch", "slug-clash"]);
+/** Problems that stop the bootstrap: applying it would change a slug, or attach a term to the wrong concept, or the scheme can repeat a slug. */
+const BLOCKING = new Set(["slug-mismatch", "term-mismatch", "slug-clash", "slug-scope"]);
 
 /**
  * How the scheme's terms line up with the store's concepts: which concept each term is (by its term id,
  * else its quote-mcp alias), what would change, and what doesn't match.
  */
-export function planBootstrap(db: DB, terms: Term[]) {
-  const rows = db.prepare("SELECT c.* FROM concepts c JOIN schemes s ON s.id = c.scheme_id WHERE s.slug = ?").all(SCHEME_ID) as Local[];
+export function planBootstrap(db: DB, terms: Term[], scheme: string = HOME_SCHEME, about?: TermScheme) {
+  const rows = db.prepare("SELECT c.* FROM concepts c JOIN schemes s ON s.id = c.scheme_id WHERE s.slug = ?").all(scheme) as Local[];
   const bySlug = new Map(rows.map((r) => [r.slug, r]));
   const byId = new Map(rows.filter((r) => r.term_id).map((r) => [r.term_id!, r]));
   const matches: [Local, Term][] = [];
   const added: Term[] = [];
-  const changes: string[] = [];
+  const changes: string[] = schemeChange(db, scheme, about);
   const problems: Problem[] = [];
+  if (about && about.slugScope !== "scheme") {
+    problems.push({ code: "slug-scope", reason: `${scheme}'s slugs are unique only among siblings, and the store needs them unique across the scheme: change the scheme's slug setting in terminology-mcp` });
+  }
   for (const t of terms) {
-    const alias = aliasSlug(t);
+    const alias = aliasSlug(t, scheme);
     const row = byId.get(t.id) ?? (alias ? bySlug.get(alias) : undefined);
     if (!row) {
       if (bySlug.has(t.slug)) problems.push({ code: "slug-clash", reason: `Term ${t.id} "${t.label}" has the slug ${t.slug}, but isn't the concept with it here` });
@@ -347,7 +387,7 @@ export function planBootstrap(db: DB, terms: Term[]) {
     }
   }
   const matched = new Set(matches.map(([r]) => r.id));
-  for (const r of rows) if (!matched.has(r.id)) problems.push({ code: "not-in-terminology", reason: `${r.slug} isn't in terminology-mcp's ${SCHEME_ID}; it's left as it is` });
+  for (const r of rows) if (!matched.has(r.id)) problems.push({ code: "not-in-terminology", reason: `${r.slug} isn't in terminology-mcp's ${scheme}; it's left as it is` });
 
   // Relations, by slug: what the terms say against what's stored.
   const slugOf = new Map(terms.map((t) => [t.id, t.slug]));
@@ -357,7 +397,7 @@ export function planBootstrap(db: DB, terms: Term[]) {
     for (const r of t.relations ?? []) if (RELATION[r.type] && slugOf.has(r.target)) want.add(`${t.slug} ${RELATION[r.type]} ${slugOf.get(r.target)}`).add(`${slugOf.get(r.target)} ${RELATION[r.type]} ${t.slug}`);
   }
   const have = new Set((db.prepare(`SELECT a.slug || ' ' || r.type || ' ' || b.slug FROM concept_relations r JOIN concepts a ON a.id = r.from_id JOIN concepts b ON b.id = r.to_id
-    JOIN schemes s ON s.id = a.scheme_id WHERE s.slug = ?`).pluck().all(SCHEME_ID) as string[]));
+    JOIN schemes s ON s.id = a.scheme_id WHERE s.slug = ? AND b.scheme_id = a.scheme_id`).pluck().all(scheme) as string[]));
   for (const e of want) if (!have.has(e)) changes.push(`relation ${e}: added`);
   for (const e of have) if (!want.has(e)) changes.push(`relation ${e}: removed`);
   return { matches, added, changes, problems, blocked: problems.some((p) => BLOCKING.has(p.code)) };
@@ -373,27 +413,30 @@ export interface SyncResult {
   problems?: Problem[];
 }
 
-async function bootstrap(db: DB, client: TerminologyClient, apply: boolean): Promise<SyncResult> {
-  const state = await client.state().catch((error: unknown) => {
+async function bootstrap(db: DB, client: TerminologyClient, apply: boolean, scheme: string): Promise<SyncResult> {
+  const state = await client.state(scheme).catch((error: unknown) => {
     if (error instanceof TerminologyError && error.status === 404) {
-      throw new TerminologyError(404, `terminology-mcp has no ${SCHEME_ID} scheme yet: import a quote-mcp export there first (docs/dev-briefs/human-work-from-terminology-mcp.md, Deploying it).`, error.body);
+      throw new TerminologyError(404, `terminology-mcp has no ${scheme} scheme${scheme === HOME_SCHEME
+        ? " yet: import a quote-mcp export there first (docs/dev-briefs/human-work-from-terminology-mcp.md, Deploying it)" : ": make it there, or take it out of QUOTE_TERMS_SCHEMES"}.`, error.body);
     }
     throw error;
   });
-  const terms = state.terms.filter(inScheme);
-  const plan = planBootstrap(db, terms);
+  const terms = state.terms.filter(inScheme(scheme));
+  const about = state.schemes?.find((s) => s.id === scheme);
+  const plan = planBootstrap(db, terms, scheme, about);
   const base = { log: state.log, through: state.version, head: state.head ?? state.version, problems: plan.problems };
-  const sets = (state.sets ?? []).filter((set) => set.scheme === SCHEME_ID && !set.deleted);
+  const sets = (state.sets ?? []).filter((set) => set.scheme === scheme && !set.deleted);
   const lines = [`${plan.matches.length} terms matched to concepts, ${plan.added.length} new`, ...plan.added.map((t) => `add ${t.slug}`), ...plan.changes, ...sets.map((set) => `set ${set.slug}`)];
   if (plan.blocked) return { outcome: "bootstrap-held", ...base, lines };
   if (!apply) return { outcome: "bootstrap", ...base, lines };
   db.transaction(() => {
     const attach = db.prepare("UPDATE concepts SET term_id = ? WHERE id = ?");
+    writeScheme(db, scheme, about);
     for (const [row, t] of plan.matches) attach.run(t.id, row.id);
-    writeTerms(db, terms);
-    replaceSets(db, sets);
-    setMeta(db, SETS_SEEDED, state.log);
-    writeCursor(db, { log: state.log, through: state.version, blocked: null }, null);
+    writeTerms(db, terms, scheme);
+    replaceSets(db, sets, scheme);
+    setMeta(db, seededKey(scheme), state.log);
+    writeCursor(db, { log: state.log, through: state.version, blocked: null }, null, scheme);
   }).immediate();
   return { outcome: "bootstrapped", ...base, lines, reset: true };
 }
@@ -403,24 +446,24 @@ async function bootstrap(db: DB, client: TerminologyClient, apply: boolean): Pro
  * can't see them again in the changelog. So once, when it has caught up, it takes the sets from the state. That
  * waits for a pass where the state is at the cursor, since the state's sets can name terms not applied yet.
  */
-async function seedSets(db: DB, client: TerminologyClient, result: SyncResult, apply: boolean): Promise<SyncResult> {
-  if (result.blocked || getMeta(db, SETS_SEEDED)) return result;
+async function seedSets(db: DB, client: TerminologyClient, result: SyncResult, apply: boolean, scheme: string): Promise<SyncResult> {
+  if (result.blocked || getMeta(db, seededKey(scheme))) return result;
   let state: Awaited<ReturnType<TerminologyClient["state"]>>;
   try {
-    state = await client.state();
+    state = await client.state(scheme);
   } catch (error) {
     if (error instanceof TerminologyError) return result;
     throw error;
   }
   if (state.log !== result.log || state.version !== result.through) return result;
-  const sets = (state.sets ?? []).filter((set) => set.scheme === SCHEME_ID && !set.deleted);
+  const sets = (state.sets ?? []).filter((set) => set.scheme === scheme && !set.deleted);
   const lines = [...result.lines, ...sets.map((set) => `set ${set.slug}, from the state`)];
   if (!apply) return { ...result, lines };
   const seeded = db.transaction(() => {
-    const cursor = readCursor(db);
+    const cursor = readCursor(db, scheme);
     if (cursor?.log !== state.log || cursor.through !== state.version) return false;
-    replaceSets(db, sets);
-    setMeta(db, SETS_SEEDED, state.log);
+    replaceSets(db, sets, scheme);
+    setMeta(db, seededKey(scheme), state.log);
     return true;
   }).immediate();
   if (!seeded) return result;
@@ -430,23 +473,23 @@ async function seedSets(db: DB, client: TerminologyClient, result: SyncResult, a
 const ROLLBACK = new Error("dry run");
 
 /**
- * One pass: bootstrap when there's no cursor, else apply the changes after it in order, stopping at the
+ * One pass over one scheme: bootstrap when there's no cursor, else apply the changes after it in order, stopping at the
  * first that needs a person. With apply false the same work runs and is rolled back, so `lines` says
  * exactly what a pass would do and `blocked` where it would stop.
  */
-export async function runTermSync({ db, client, sets, apply = true }: { db: DB; client: TerminologyClient; sets: ConceptSet[]; apply?: boolean }): Promise<SyncResult> {
-  const cursor = readCursor(db);
-  if (!cursor) return bootstrap(db, client, apply);
+export async function runTermSync({ db, client, sets, apply = true, scheme = HOME_SCHEME }: { db: DB; client: TerminologyClient; sets: ConceptSet[]; apply?: boolean; scheme?: string }): Promise<SyncResult> {
+  const cursor = readCursor(db, scheme);
+  if (!cursor) return bootstrap(db, client, apply, scheme);
   let response: Awaited<ReturnType<TerminologyClient["changes"]>> | null;
   try {
-    response = await client.changes(cursor.through);
+    response = await client.changes(cursor.through, scheme);
   } catch (error) {
     // `since` past the head: the store was rebuilt under the same log id.
     if (!(error instanceof TerminologyError && error.status === 400)) throw error;
     response = null;
   }
   if (!response || response.log !== cursor.log) {
-    if (apply) clearCursor(db);
+    if (apply) clearCursor(db, scheme);
     return { outcome: "rebuilt", log: response?.log ?? null, through: cursor.through, lines: [] };
   }
   const { log, version } = response;
@@ -457,8 +500,8 @@ export async function runTermSync({ db, client, sets, apply = true }: { db: DB; 
     for (const change of response.changes) {
       try {
         lines.push(...db.transaction(() => {
-          const done = applyChange(db, change, sets);
-          writeCursor(db, { log, through: change.n, blocked: null }, through);
+          const done = applyChange(db, change, sets, scheme);
+          writeCursor(db, { log, through: change.n, blocked: null }, through, scheme);
           return done;
         }).immediate().map((l) => `${change.n} ${l}`));
         through = change.n;
@@ -470,10 +513,10 @@ export async function runTermSync({ db, client, sets, apply = true }: { db: DB; 
     }
     const written = through;
     if (!blocked) through = version;
-    db.transaction(() => writeCursor(db, { log, through, blocked }, written)).immediate();
+    db.transaction(() => writeCursor(db, { log, through, blocked }, written, scheme)).immediate();
     return { outcome: blocked ? "held" as const : through > cursor.through ? "applied" as const : "current" as const, log, through, head: version, blocked, lines };
   };
-  if (apply) return seedSets(db, client, pass(), true);
+  if (apply) return seedSets(db, client, pass(), true, scheme);
   let result: SyncResult | undefined;
   try {
     db.transaction(() => {
@@ -483,7 +526,7 @@ export async function runTermSync({ db, client, sets, apply = true }: { db: DB; 
   } catch (error) {
     if (error !== ROLLBACK) throw error;
   }
-  return seedSets(db, client, result!, false);
+  return seedSets(db, client, result!, false, scheme);
 }
 
 /**
@@ -491,44 +534,66 @@ export async function runTermSync({ db, client, sets, apply = true }: { db: DB; 
  * the cursor moves past it. `repointTo` (a slug) re-points the quotes of the concepts it retired, for a
  * split or a retirement a person has decided; without it they keep the retired concept.
  */
-export async function acceptHeldChange({ db, client, n, repointTo }: { db: DB; client: TerminologyClient; n: number; repointTo?: string }) {
-  const cursor = readCursor(db);
+export async function acceptHeldChange({ db, client, n, repointTo, scheme = HOME_SCHEME }: { db: DB; client: TerminologyClient; n: number; repointTo?: string; scheme?: string }) {
+  const cursor = readCursor(db, scheme);
   if (!cursor?.blocked) throw new Error("The subscriber isn't held at any change.");
   if (cursor.blocked.at !== n) throw new Error(`The subscriber is held at change ${cursor.blocked.at}, not ${n}.`);
-  const response = await client.changes(cursor.through);
+  const response = await client.changes(cursor.through, scheme);
   if (response.log !== cursor.log) throw new Error("terminology-mcp's log changed; the next pass bootstraps again.");
   const change = response.changes.find((c) => c.n === n);
   if (!change) throw new Error(`Change ${n} isn't after the cursor (${cursor.through}).`);
   const lines: string[] = [];
   db.transaction(() => {
-    const terms = snapshotsOf(change);
+    const terms = snapshotsOf(change, scheme);
     const retiring = terms.map((t) => [byTerm(db, t.id), t] as const).filter(([row, t]) => row && row.status !== "retired" && t.status === "retired").map(([row]) => row!);
-    writeTerms(db, terms);
+    writeTerms(db, terms, scheme);
     if (repointTo) {
-      const to = db.prepare("SELECT * FROM concepts c WHERE slug = ? AND status != 'retired' AND scheme_id = (SELECT id FROM schemes WHERE slug = ?)").get(repointTo, SCHEME_ID) as Local | undefined;
-      if (!to) throw new Error(`No live concept ${repointTo} in ${SCHEME_ID}.`);
+      const to = db.prepare("SELECT * FROM concepts c WHERE slug = ? AND status != 'retired' AND scheme_id = (SELECT id FROM schemes WHERE slug = ?)").get(repointTo, scheme) as Local | undefined;
+      if (!to) throw new Error(`No live concept ${repointTo} in ${scheme}.`);
       for (const from of retiring) {
         const count = repoint(db, from, to, `terminology-mcp change ${n} (${change.kind}), accepted by hand: ${from.slug} became ${to.slug}`);
         lines.push(`re-pointed ${quotes(count)} from ${from.slug} to ${to.slug}`);
       }
     }
-    lines.push(...applySets(db, change));
-    writeCursor(db, { log: cursor.log, through: n, blocked: null }, cursor.through);
+    lines.push(...applySets(db, change, scheme));
+    writeCursor(db, { log: cursor.log, through: n, blocked: null }, cursor.through, scheme);
   }).immediate();
   return { log: cursor.log, through: n, change, lines };
 }
 
 // --- Progress ------------------------------------------------------------------------------------
 
-export function progressReport(result: Pick<SyncResult, "log" | "through" | "blocked" | "reset">): Record<string, unknown> {
+export type Progress = Pick<SyncResult, "log" | "through" | "blocked" | "reset"> & { schemes?: string[] };
+
+/**
+ * How far the followed schemes have got, as the one subscriber terminology-mcp knows: through the least far of them,
+ * at the first change one is held at. A scheme that has never bootstrapped is left out. Null when none has, or while
+ * one has to bootstrap again (its cursor was cleared, or is on another log): the rest alone would read as all that's
+ * followed, and as further along than the store is.
+ */
+export function followedProgress(db: DB, schemes: string[]): Progress | null {
+  // A bootstrap gives the scheme's concepts their term ids, and clearing the cursor leaves them.
+  const bootstrapped = db.prepare("SELECT 1 FROM concepts c JOIN schemes s ON s.id = c.scheme_id WHERE s.slug = ? AND c.term_id IS NOT NULL LIMIT 1").pluck();
+  const cursors: (Cursor & { scheme: string })[] = [];
+  for (const scheme of schemes) {
+    const cursor = readCursor(db, scheme);
+    if (cursor) cursors.push({ scheme, ...cursor });
+    else if (bootstrapped.get(scheme)) return null;
+  }
+  if (!cursors.length || cursors.some((c) => c.log !== cursors[0].log)) return null;
+  const held = cursors.flatMap((c) => (c.blocked ? [c.blocked] : [])).sort((a, b) => a.at - b.at);
+  return { log: cursors[0].log, through: Math.min(...cursors.map((c) => c.through)), blocked: held[0] ?? null, schemes: cursors.map((c) => c.scheme) };
+}
+
+export function progressReport(result: Progress): Record<string, unknown> {
   return {
-    log: result.log, through: result.through, label: SUBSCRIBER_LABEL, schemes: [SCHEME_ID],
+    log: result.log, through: result.through, label: SUBSCRIBER_LABEL, schemes: result.schemes ?? [HOME_SCHEME],
     ...(result.blocked ? { blocked: result.blocked } : {}), ...(result.reset ? { reset: true } : {}),
   };
 }
 
 /** Reports progress; a cursor behind the last report (wiped, or restored from a backup) is resent with reset. */
-export async function reportProgress(client: TerminologyClient, result: Pick<SyncResult, "log" | "through" | "blocked" | "reset">): Promise<unknown> {
+export async function reportProgress(client: TerminologyClient, result: Progress): Promise<unknown> {
   const report = progressReport(result);
   try {
     return await client.reportProgress(report);
@@ -540,37 +605,48 @@ export async function reportProgress(client: TerminologyClient, result: Pick<Syn
 
 // --- In the server -------------------------------------------------------------------------------
 
-export interface TermSyncStatus { phase: "off" | "pending" | "ok" | "held" | "error"; through: number | null; head: number | null; blocked: Blocked | null; error: string | null; at: string | null }
+export interface SchemeSyncStatus { phase: "off" | "pending" | "ok" | "held" | "error"; through: number | null; head: number | null; blocked: Blocked | null; error: string | null; at: string | null }
+/** The whole subscriber's status, the worst of its schemes', and each scheme's own. */
+export interface TermSyncStatus extends SchemeSyncStatus { schemes: Record<string, SchemeSyncStatus> }
+
+const PHASES = ["error", "held", "pending", "ok", "off"] as const;
+
+function overall(schemes: Record<string, SchemeSyncStatus>): TermSyncStatus {
+  const all = Object.values(schemes);
+  const worst = PHASES.map((phase) => all.find((s) => s.phase === phase)).find(Boolean);
+  if (!worst) return { phase: "off", through: null, head: null, blocked: null, error: null, at: null, schemes };
+  const throughs = all.flatMap((s) => (s.through === null ? [] : [s.through]));
+  const heads = all.flatMap((s) => (s.head === null ? [] : [s.head]));
+  return { ...worst, through: throughs.length ? Math.min(...throughs) : null, head: heads.length ? Math.max(...heads) : null,
+    blocked: all.flatMap((s) => (s.blocked ? [s.blocked] : [])).sort((a, b) => a.at - b.at)[0] ?? null, schemes };
+}
 
 export const termSyncEnabled = (env: NodeJS.ProcessEnv = process.env) => env.QUOTE_TERMS_SYNC?.trim().toLowerCase() === "on";
 
 /**
- * Follows the scheme every minute while the server is up, when QUOTE_TERMS_SYNC=on, through its own
+ * Follows the schemes (QUOTE_TERMS_SCHEMES) every minute while the server is up, when QUOTE_TERMS_SYNC=on, through its own
  * writable connection to the store (the server's other one is read-only). Reports when the cursor or the
  * hold changes, and every five minutes besides, so terminology-mcp's lastSeen means alive. `onApplied`
  * runs after a pass that changed the store (the public snapshot is rebuilt then). After each pass, concepts
  * whose WordNet link is new or changed get their synset from the WordNet server (src/wordnet.ts; WORDNET_SPARQL),
- * which never holds up the terms: a failed lookup is logged and tried again next pass. Returns its status for
- * /health.
+ * which never holds up the terms: a failed lookup is logged and tried again next pass. A scheme that fails
+ * doesn't stop the others. Returns its status for /health.
  */
 export function startTermSync({ file, sets, env = process.env, onApplied, client, intervalMs = TERMS_INTERVAL_MS, wordnet }: {
   file: string; sets: ConceptSet[]; env?: NodeJS.ProcessEnv; onApplied?: () => void; client?: TerminologyClient; intervalMs?: number;
   wordnet?: { lookup: WordnetLookup; graph: string } | null;
 }): () => TermSyncStatus {
-  const status: TermSyncStatus = { phase: "off", through: null, head: null, blocked: null, error: null, at: null };
+  const schemes = followedSchemes(env);
   const config = terminologyConfig(env);
-  if (!termSyncEnabled(env) || (!client && !config)) return () => ({ ...status });
+  if (!termSyncEnabled(env) || (!client && !config)) return () => overall({});
   const target = client ?? terminologyClient(config!);
   const db = new Database(file, { fileMustExist: true });
   db.pragma("busy_timeout = 30000");
   db.pragma("foreign_keys = ON");
-  status.phase = "pending";
+  const status: Record<string, SchemeSyncStatus> = Object.fromEntries(schemes.map((s) => [s, { phase: "pending", through: null, head: null, blocked: null, error: null, at: null }]));
   let running = false;
   let lastReport = "";
   let lastReportAt = 0;
-  const say = (message: string) => {
-    if (status.error !== message) console.error(message);
-  };
   const wn = wordnet !== undefined ? wordnet : ((c) => (c ? { lookup: wordnetLookup(c), graph: c.graph } : null))(wordnetConfig(env));
   let wordnetError: string | null = null;
   const synsets = async () => {
@@ -585,38 +661,73 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
       wordnetError = message;
     }
   };
+  /** One scheme's pass. Says whether it changed the store, and whether the progress to report was reset. */
+  const pass = async (scheme: string): Promise<{ changed: boolean; reset: boolean }> => {
+    const own = status[scheme];
+    const say = (message: string, error: string) => {
+      if (own.error !== error) console.error(message);
+    };
+    try {
+      const result = await runTermSync({ db, client: target, sets, scheme });
+      for (const line of result.lines) if (result.outcome !== "current") console.error(`${scheme} from terminology-mcp: ${line}`);
+      if (result.outcome === "bootstrap-held") throw new Error(`the bootstrap is held: ${result.problems!.filter((p) => BLOCKING.has(p.code)).map((p) => p.reason).join("; ")}`);
+      const held = result.outcome === "held" ? `${result.blocked!.code}: ${result.blocked!.reason}` : null;
+      if (held) say(`${scheme} from terminology-mcp held at change ${result.blocked!.at} (${result.blocked!.code}): ${result.blocked!.reason}`, held);
+      Object.assign(own, { phase: held ? "held" : "ok", through: result.through, head: result.head ?? null, blocked: result.blocked ?? null, error: held });
+      const changed = result.outcome === "applied" || result.outcome === "bootstrapped" || (result.outcome === "held" && result.lines.length > 0);
+      // Quotes tagged before the concept arrived get it now, rather than at the next import.
+      const linked = changed ? resolvePendingTags(db) : 0;
+      if (linked) console.error(`${scheme} from terminology-mcp: ${quotes(linked)} linked to concepts their tags name`);
+      return { changed, reset: !!result.reset };
+    } catch (error) {
+      const message = (error as Error).message;
+      say(`${scheme} from terminology-mcp failed (retrying): ${message}`, message);
+      Object.assign(own, { phase: "error", error: message });
+      return { changed: false, reset: false };
+    } finally {
+      own.at = new Date().toISOString();
+    }
+  };
+  let reset = false;
+  let reportError: string | null = null;
   const run = async () => {
     if (running) return;
     running = true;
     try {
-      const result = await runTermSync({ db, client: target, sets });
-      for (const line of result.lines) if (result.outcome !== "current") console.error(`Concepts from terminology-mcp: ${line}`);
-      if (result.outcome === "bootstrap-held") throw new Error(`the bootstrap is held: ${result.problems!.filter((p) => BLOCKING.has(p.code)).map((p) => p.reason).join("; ")}`);
-      if (result.outcome === "held") say(`Concepts from terminology-mcp held at change ${result.blocked!.at} (${result.blocked!.code}): ${result.blocked!.reason}`);
-      Object.assign(status, { phase: result.outcome === "held" ? "held" : "ok", through: result.through, head: result.head ?? null, blocked: result.blocked ?? null,
-        error: result.outcome === "held" ? `${result.blocked!.code}: ${result.blocked!.reason}` : null });
-      if (result.outcome === "applied" || result.outcome === "bootstrapped" || (result.outcome === "held" && result.lines.length)) onApplied?.();
+      let changed = false;
+      for (const scheme of schemes) {
+        const done = await pass(scheme);
+        changed ||= done.changed;
+        reset ||= done.reset;
+      }
+      if (changed) onApplied?.();
       await synsets();
-      if (result.outcome === "rebuilt") return;
-      const key = JSON.stringify([result.log, result.through, result.blocked ?? null]);
+      // A report while terminology-mcp is failing would say it's being followed when nothing was read.
+      const progress = Object.values(status).every((s) => s.phase === "error") ? null : followedProgress(db, schemes);
+      if (!progress) return;
+      const key = JSON.stringify(progress);
       if (key !== lastReport || Date.now() - lastReportAt >= HEARTBEAT_MS) {
-        await reportProgress(target, result);
+        await reportProgress(target, { ...progress, reset });
+        reset = false;
         lastReport = key;
         lastReportAt = Date.now();
       }
+      reportError = null;
     } catch (error) {
-      const message = (error as Error).message;
-      say(`Concepts from terminology-mcp failed (retrying): ${message}`);
-      Object.assign(status, { phase: "error", error: message });
+      const message = `Progress to terminology-mcp failed (retrying): ${(error as Error).message}`;
+      if (reportError !== message) console.error(message);
+      reportError = message;
     } finally {
-      status.at = new Date().toISOString();
       running = false;
     }
   };
   const timer = setInterval(() => void run(), intervalMs);
   timer.unref();
   void run();
-  return () => ({ ...status });
+  return () => {
+    const now = overall(Object.fromEntries(Object.entries(status).map(([scheme, s]) => [scheme, { ...s }])));
+    return reportError && now.phase === "ok" ? { ...now, phase: "error", error: reportError } : now;
+  };
 }
 
 // --- Proposals -----------------------------------------------------------------------------------
@@ -624,9 +735,10 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
 /**
  * A proposal to terminology-mcp for a tag that isn't a concept, with a quote that uses it as evidence
  * (POST /api/proposals, or its MCP propose_term tool). The quote is the first one with the tag unless
- * one is named. Retries with the same tag return the term already proposed.
+ * one is named. Retries with the same tag and scheme (human-work, unless one is named) return the term already
+ * proposed.
  */
-export function proposal(db: DB, tag: string, o: { quote?: number; label?: string; broader?: string; note?: string; altLabels?: string[] } = {}): Record<string, unknown> {
+export function proposal(db: DB, tag: string, o: { quote?: number; scheme?: string; label?: string; broader?: string; note?: string; altLabels?: string[] } = {}): Record<string, unknown> {
   const quote = db.prepare("SELECT quote_id FROM quote_tags WHERE tag = ? COLLATE NOCASE AND concept_id IS NULL AND (? IS NULL OR quote_id = ?) ORDER BY quote_id LIMIT 1")
     .pluck().get(tag, o.quote ?? null, o.quote ?? null) as number | undefined;
   if (quote === undefined) {
@@ -636,10 +748,11 @@ export function proposal(db: DB, tag: string, o: { quote?: number; label?: strin
   const q = db.prepare("SELECT kind, text, comment FROM quotes WHERE id = ?").get(quote) as { kind: string; text: string; comment: string | null } | undefined;
   if (!q) throw new Error(`No quote ${quote}.`);
   const words = (q.kind === "note" ? q.comment : q.text) ?? "";
+  const scheme = o.scheme ?? HOME_SCHEME;
   return {
-    scheme: SCHEME_ID, label: o.label ?? tag, ...(o.note ? { scopeNote: o.note } : {}), ...(o.altLabels?.length ? { altLabels: o.altLabels } : {}),
+    scheme, label: o.label ?? tag, ...(o.note ? { scopeNote: o.note } : {}), ...(o.altLabels?.length ? { altLabels: o.altLabels } : {}),
     ...(o.broader ? { broader: o.broader } : {}),
     evidence: { quote, text: words.length > 500 ? `${words.slice(0, 499)}…` : words, tag },
-    proposer: SUBSCRIBER_ID, requestId: `tag:${tag.toLowerCase()}`,
+    proposer: SUBSCRIBER_ID, requestId: scheme === HOME_SCHEME ? `tag:${tag.toLowerCase()}` : `tag:${scheme}:${tag.toLowerCase()}`,
   };
 }

@@ -388,7 +388,8 @@ describe("JSON API", () => {
       { slug: "mobbing", scheme: "human-work", label: "mobbing", alt_labels: ["group bullying"], status: "confirmed", source: "drupal:kid:2", quotes: 1 },
     ]);
     expect(body.relations).toEqual([
-      { from: "abuse", to: "dignity", type: "inverse" }, { from: "abuse", to: "mobbing", type: "narrower" }, { from: "mobbing", to: "abuse", type: "broader" },
+      { scheme: "human-work", from: "abuse", to: "dignity", type: "inverse" }, { scheme: "human-work", from: "abuse", to: "mobbing", type: "narrower" },
+      { scheme: "human-work", from: "mobbing", to: "abuse", type: "broader" },
     ]);
   });
 
@@ -421,7 +422,7 @@ describe("JSON API", () => {
     expect(body).toMatchObject({ slug: "harm", scheme: "human-work", label: "Harm", description: null, definition: { narrower: ["abuse"] }, missing: [] });
     expect(body.concepts.map((c: { slug: string }) => c.slug)).toEqual(["abuse", "mobbing"]);
     expect(body.concepts[0]).toEqual({ slug: "abuse", scheme: "human-work", label: "abuse", alt_labels: [], status: "confirmed", source: "drupal:kid:1", quotes: 1 });
-    expect(body.relations).toEqual([{ from: "abuse", to: "mobbing", type: "narrower" }, { from: "mobbing", to: "abuse", type: "broader" }]);
+    expect(body.relations).toEqual([{ scheme: "human-work", from: "abuse", to: "mobbing", type: "narrower" }, { scheme: "human-work", from: "mobbing", to: "abuse", type: "broader" }]);
     expect((await get("/api/sets/worth")).body.missing).toEqual(["dignty"]);
   });
 

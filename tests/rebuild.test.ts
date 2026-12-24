@@ -5,7 +5,8 @@ import Database from "better-sqlite3";
 import { afterAll, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { readIntro } from "../src/intro.js";
-import { snapshotRebuilder } from "../src/rebuild.js";
+import { takeLock } from "../src/lock.js";
+import { importer, snapshotRebuilder } from "../src/rebuild.js";
 import { buildSnapshot } from "../src/snapshot.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quote-rebuild-"));
@@ -100,4 +101,41 @@ it("clears what a killed build left behind, and nothing else", () => {
   buildSnapshot(db, { level: "quotes", notes: false, intro: readIntro("# Quotes"), collections: {}, sets: [], maps: [] }, file);
   db.close();
   expect(fs.readdirSync(folder).sort()).toEqual(["public.db", "public.db.lock", "public.db.old.tmp", "quotes.db.99999.tmp"]);
+});
+
+it("gathers changes made together into one build", async () => {
+  const lines: string[] = [];
+  const rebuild = snapshotRebuilder(process.execPath, script(`console.log("built")`), (l) => lines.push(l), undefined, 300);
+  for (let i = 0; i < 5; i++) {
+    rebuild();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await vi.waitFor(() => expect(lines).toEqual(["built"]), 5000);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  expect(lines).toEqual(["built"]);
+  rebuild();
+  await vi.waitFor(() => expect(lines).toHaveLength(2), 5000);
+});
+
+it("imports on request, one at a time, and says how the last one went", async () => {
+  const count = path.join(dir, "imports");
+  const imports = importer(process.execPath, script(`fs.appendFileSync(${JSON.stringify(count)}, "x"); setTimeout(() => console.log("Quotes: 1 added"), 100);`), () => {});
+  expect(imports.status()).toEqual({ running: false, last: null });
+  const first = imports.run();
+  expect(imports.status().running).toBe(true);
+  const [second, third] = [imports.run(), imports.run()];
+  expect(await first).toEqual({ ok: true, at: expect.any(String), output: "Quotes: 1 added" });
+  expect(await third).toBe(await second);
+  expect(runs(count)).toBe(2);
+  const failing = importer(process.execPath, script(`console.log("Synced"); console.error("no answer from Zotero"); process.exit(1);`), () => {});
+  expect(await failing.run()).toMatchObject({ ok: false, output: "Synced\nno answer from Zotero" });
+  expect(failing.status()).toMatchObject({ running: false, last: { ok: false } });
+});
+
+it("holds a lock until it's let go, and says who's in the way", () => {
+  const file = path.join(dir, "import.lock");
+  const release = takeLock(file, 0, "Another import is running.");
+  expect(() => takeLock(file, 50, "Another import is running.")).toThrow("Another import is running.");
+  release();
+  takeLock(file, 0, "Another import is running.")();
 });

@@ -7,6 +7,13 @@ found, are in [PLAN.md](../PLAN.md) (its Survey, Import, and Notes sections).
 nothing, and a quote edited in quote-mcp, or checked against its Calibre book, is left alone. On the server a timer runs
 it every 30 minutes, and `add_quote` brings the Zotero mirror up to date on the spot for a book filed since then.
 
+To run it now, press **Import now** on the admin home, or send `POST /api/import` from the LAN, which answers when it's
+done with `ok`, `at`, and `output` (500 when it failed). One import runs at a time: another waits for it, whichever way it
+was started.
+
+Two things don't wait for an import. A tag saved before its concept existed is linked by the pass that brings the
+concept, within a minute. A quote saved, edited, or promoted through the server rebuilds the public snapshot.
+
 ## Sources
 
 - **The old site**, once: the defunct workcreatively.org Drupal site gave the first concepts, works, and quotes, in a
@@ -119,7 +126,7 @@ Zotero. The fold happens at the first of:
 
 - a `POST /api/refresh` to quote-mcp (LAN only), which a service that just filed the book sends: it brings the Zotero mirror
   up to date, reads corpus-mcp's, papers-mcp's, and readings-mcp's feeds, folds what's filed, and answers with the works
-  it `folded` and any `errors`. The public snapshot is still rebuilt by the import;
+  it `folded` and any `errors`;
 - the next `add_quote` for the book, which saves its quote to the Zotero item's work and moves the earlier quotes with it;
 - the next import, which reads corpus-mcp's books feed and folds every such work whose Zotero item the mirror has. An item the
   mirror hasn't synced yet waits for the import after.
@@ -132,7 +139,7 @@ work it folds.
 
 A note is a record of your own words at a place in a work, beside the quotes from it. To add one, write it as
 a Zotero note on the book and tag it `margin` (any case). End it with `(p. 51)` to give a page. The next
-import (within 30 minutes on the server) picks it up.
+import picks it up: within 30 minutes on the server, or now with **Import now** (see the top of this page).
 
 Its words are read for concepts:
 

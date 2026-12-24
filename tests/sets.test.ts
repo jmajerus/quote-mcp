@@ -6,7 +6,7 @@ import { type ConceptSet, loadSets, resolveSet } from "../src/sets.js";
 
 // A small scheme: work → stress → burnout, stress related to anxiety, anxiety related to fear, burnout opposite to engagement.
 const concept = (slug: string, scheme = "human-work") => ({ slug, scheme, label: slug, alt_labels: [], status: "confirmed", source: null, quotes: 0 });
-const pair = (a: string, b: string, there: string, back: string) => [{ from: a, to: b, type: there }, { from: b, to: a, type: back }];
+const pair = (a: string, b: string, there: string, back: string) => [{ scheme: "human-work", from: a, to: b, type: there }, { scheme: "human-work", from: b, to: a, type: back }];
 const graph = {
   concepts: ["anxiety", "burnout", "engagement", "fear", "stress", "work"].map((s) => concept(s)).concat(concept("fear", "other")),
   relations: [
@@ -28,6 +28,11 @@ describe("resolving a concept set", () => {
     expect(resolveSet(set({ around: ["stress"], depth: 2, types: ["related"] }), graph).members).toEqual(["anxiety", "fear", "stress"]);
     expect(resolveSet(set({ around: ["burnout"], types: ["opposite"] }), graph).members).toEqual(["burnout", "engagement"]);
     expect(resolveSet(set({ around: ["stress"], depth: 0 }), graph).members).toEqual(["stress"]);
+  });
+
+  it("doesn't follow another scheme's relations between slugs both have", () => {
+    const other = { scheme: "other", from: "fear", to: "work", type: "related" };
+    expect(resolveSet(set({ around: ["fear"] }), { concepts: [...graph.concepts, concept("work", "other")], relations: [...graph.relations, other] }).members).toEqual(["anxiety", "fear"]);
   });
 
   it("takes everything narrower, at any depth, and leaves out exclusions", () => {

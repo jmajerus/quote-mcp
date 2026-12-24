@@ -11,6 +11,64 @@ export class ToolError extends Error {
   }
 }
 
+/** The scheme whose concepts go by their bare slug, in links and in names; another scheme's are written scheme:slug. */
+export const HOME_SCHEME = "human-work";
+
+/** A concept's name in a link or an answer: findConcept finds that concept by it, even when two schemes share a slug. */
+export function conceptKey(c: { scheme: string; slug: string }): string {
+  return c.scheme === HOME_SCHEME ? c.slug : `${c.scheme}:${c.slug}`;
+}
+
+/** Rows a scheme at a time, the home scheme's first and the others by slug, each scheme's in the order given. */
+function schemesInOrder<T extends { scheme: string }>(rows: T[]): T[][] {
+  const by = new Map<string, T[]>();
+  for (const r of rows) (by.get(r.scheme) ?? by.set(r.scheme, []).get(r.scheme)!).push(r);
+  return [...by].sort(([a], [b]) => Number(b === HOME_SCHEME) - Number(a === HOME_SCHEME) || (a < b ? -1 : 1)).map(([, list]) => list);
+}
+
+interface Named { scheme: string; slug: string; label: string; alt_labels: string }
+const namedAlso = (c: Named, n: string) => (JSON.parse(c.alt_labels || "[]") as string[]).some((a) => a.toLowerCase() === n);
+
+/**
+ * The concept a name (lower case, without its scheme) means: by slug or label, then alternative label, in the home
+ * scheme before any other, so following another scheme never changes what a name already meant. A slug a concept
+ * had before comes last, over every scheme.
+ */
+export function pickConcept<T extends Named & { former_slugs: string }>(rows: T[], n: string): T | undefined {
+  const schemes = schemesInOrder(rows);
+  for (const list of schemes) {
+    const hit = list.find((c) => c.slug === n || c.label.toLowerCase() === n) ?? list.find((c) => namedAlso(c, n));
+    if (hit) return hit;
+  }
+  return schemes.flat().find((c) => (JSON.parse(c.former_slugs || "[]") as string[]).includes(n));
+}
+
+/**
+ * How tags resolve to concepts, ignoring case: by label, then alternative label, then slug, in the home scheme
+ * before any other. A tag written scheme:name ("peace-studies:conflict") means that scheme's concept only.
+ */
+export function tagResolver<T extends Named>(rows: T[]): (tag: string) => T | undefined {
+  const schemes = schemesInOrder(rows).map((list) => {
+    const names = new Map<string, T>();
+    const add = (name: string, c: T) => {
+      if (!names.has(name)) names.set(name, c);
+    };
+    for (const c of list) add(c.label.toLowerCase(), c);
+    for (const c of list) for (const alt of JSON.parse(c.alt_labels || "[]") as string[]) add(alt.toLowerCase(), c);
+    for (const c of list) add(c.slug, c);
+    return { scheme: list[0].scheme, names };
+  });
+  return (tag) => {
+    const t = tag.trim().toLowerCase();
+    for (const s of schemes) {
+      const hit = s.names.get(t);
+      if (hit) return hit;
+    }
+    const colon = t.indexOf(":");
+    return colon < 0 ? undefined : schemes.find((s) => s.scheme === t.slice(0, colon))?.names.get(t.slice(colon + 1).trim());
+  };
+}
+
 /** Old-site relation names, as people read them; "inverse" pairs are opposites (acceptance, rejection). */
 export const RELATION_LABEL: Record<string, string> = { broader: "broader", narrower: "narrower", related: "related", inverse: "opposite" };
 

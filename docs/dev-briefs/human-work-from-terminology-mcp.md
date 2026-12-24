@@ -13,6 +13,15 @@ follows `cc-subjects` the same way (its `modules/subjectsSubscriber.js` and
 `docs/dev-briefs/subjects-from-terminology-mcp.md`). The contract is
 terminology-mcp's [docs/following-changes.md](https://github.com/jmajerus/terminology-mcp/blob/main/docs/following-changes.md).
 
+**Since 2026-12-23 the subscriber can follow other schemes too** (`QUOTE_TERMS_SCHEMES`;
+[Following another scheme](../concepts.md#following-another-scheme)). What this
+brief says of `human-work` holds for each: its own cursor
+(`terminology:<scheme>`), alias prefix (`quote-mcp:<scheme>:`), and holds.
+They report as the one subscriber, `quote-mcp`, with every followed scheme in
+`schemes`, `through` the least far of them, and `blocked` the first hold.
+A scheme that has never bootstrapped is left out; while one has to bootstrap
+again, nothing is reported.
+
 ## Decision
 
 | Owned by terminology-mcp | Owned by Quote MCP |
@@ -83,14 +92,15 @@ relations, both ways. Its children's rows are theirs and stay.
 | `split` | Applied when no quote uses the concept; otherwise **held** (`split`). |
 | `slugged` | Applied: the old slug goes to `former_slugs`, so `/api/concepts/<old>` keeps resolving, on the LAN and on the public site. **Held** (`slug-in-sets`) when `vocab/sets.json` names the old slug, while that file is in effect (the store has no sets). |
 | `set-added`, `set-changed`, `set-deleted` | Applied from `afterSets`, for this scheme. Any other kind's `afterSets` is applied too: a merge rewrites the sets that name the merged term. A set names terms by id, so it never holds; an id that isn't a live concept here shows as `missing`. |
-| `scheme-added`, `scheme-changed` | Ignored, apart from any `afterSets`. |
+| `scheme-added`, `scheme-changed` | The scheme's label and description are applied, and any `afterSets`. |
 | anything else | **Held** (`unknown-change`). |
 
 A slug check runs for every kind, not only `slugged`, so no change can
 rename a slug the sets use. A write that would break `UNIQUE (scheme_id,
 slug)`, or a broader term that isn't here, is held too (`slug-clash`,
 `unknown-term`). A related or opposite term that isn't here is in another
-scheme, which isn't followed, so that link is skipped.
+scheme that isn't followed, or hasn't arrived yet, so that link is skipped; the other
+end's own snapshot adds it once its scheme is followed.
 
 ### Handling a hold
 
@@ -151,7 +161,7 @@ returns the term already proposed. An agent can call terminology-mcp's
 `propose_term` tool with the same fields.
 
 The term arrives through the changelog as a provisional concept. The quote's
-tags aren't changed: the next import (every 30 minutes) resolves a tag
+tags aren't changed: the pass that brings the concept resolves a tag
 whose words match the concept's label, an alternative label, or its slug.
 A misspelt tag (`flexiblity`) resolves only if the misspelling is an
 alternative label; whether to add one is terminology-mcp's call.
