@@ -225,19 +225,58 @@ function contentHash(snap: Database.Database): string {
 
 export interface SnapshotSummary { file: string; hash: string; level: string; records: number; works: number; concepts: number; sets: number; maps: number }
 
+/** How long a build waits for another to finish; a build takes seconds. */
+const LOCK_WAIT_MS = 4 * 60_000;
+
+/**
+ * Runs a build of the snapshot at `file` while no other process builds it. The server's rebuilds, imports, and
+ * deploys each run in a process of their own; without this, one that read the store earlier could finish last and
+ * put back what a newer one had changed. The lock is a write transaction on an empty database beside the snapshot,
+ * so the system lets go of it however the process ends.
+ */
+function alone<T>(file: string, build: () => T): T {
+  const lock = new Database(`${file}.lock`, { timeout: LOCK_WAIT_MS });
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    return build();
+  } catch (error) {
+    if ((error as { code?: string }).code === "SQLITE_BUSY" && !lock.inTransaction) throw new Error(`Another build of ${file} has been running for ${LOCK_WAIT_MS / 60_000} minutes.`);
+    throw error;
+  } finally {
+    lock.close();
+  }
+}
+
+/** Removes the temporary files of builds that were killed. Only for the build holding the lock: any there are dead. */
+function clearDeadBuilds(file: string): void {
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.`;
+  for (const name of fs.readdirSync(dir)) {
+    if (name.startsWith(prefix) && /^\d+\.tmp(-journal)?$/.test(name.slice(prefix.length))) fs.rmSync(path.join(dir, name), { force: true });
+  }
+}
+
 /**
  * Builds the snapshot at `file`: written beside it under a temporary name and renamed into place, so a
- * server reading the old one never sees half of the new. Returns what's in it.
+ * server reading the old one never sees half of the new. One build runs at a time, across processes, and reads
+ * the store only once it's its turn. Returns what's in it.
  */
 export function buildSnapshot(store: DB, o: SnapshotOptions, file: string): SnapshotSummary {
   if (o.level === "none") throw new Error("There's nothing to publish with QUOTE_PUBLIC=none; set it to catalogue or quotes.");
+  return alone(file, () => build(store, o, file));
+}
+
+function build(store: DB, o: SnapshotOptions, file: string): SnapshotSummary {
+  clearDeadBuilds(file);
   const temp = `${file}.${process.pid}.tmp`;
-  fs.rmSync(temp, { force: true });
   const snap = new Database(temp);
   try {
     snap.pragma("journal_mode = DELETE");
     snap.exec(SNAPSHOT_SCHEMA);
-    snap.transaction(() => fill(store, snap, o))();
+    const copy = snap.transaction(() => fill(store, snap, o));
+    // Another process may write the store meanwhile, so a read-only build reads it all in one transaction, as it was at the start.
+    if (store.readonly) store.transaction(() => copy())();
+    else copy();
     const hash = contentHash(snap);
     snap.prepare("INSERT INTO meta (key, value) VALUES ('hash', ?), ('built_at', ?)").run(hash, new Date().toISOString());
     const count = (t: string) => snap.prepare(`SELECT COUNT(*) FROM ${t}`).pluck().get() as number;

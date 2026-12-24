@@ -90,7 +90,7 @@ quote-mcp runs on a Debian LXC, quote-mcp.localdomain, on port 8000. Everything 
 
 - **Services.** `quote-mcp.service` (the server), `quote-import.timer` (an import every 30 minutes), and `quote-backup.timer` (a backup at 03:45, keeping 14 in `/var/lib/quote-mcp/backups`).
 - **Files.** The store, the snapshot (`public.db`), the replica's queue (`replica.db`), and the deploy record
-  (`deployed.json`) are in `/var/lib/quote-mcp`; releases in `/opt/quote-mcp/releases`, the current one linked
+  (`deployed.json`) are in `/var/lib/quote-mcp`, with the lock its builds take (`public.db.lock`); releases in `/opt/quote-mcp/releases`, the current one linked
   as `/opt/quote-mcp/current`; the maps in `/opt/quote-mcp/map`.
 - **Access.** On the LAN, `http://quote-mcp.localdomain:8000`, and `https://quote-mcp.localdomain:8443` for the capture page's microphone. From outside, `https://quote-mcp.majerus.us`,
   behind Cloudflare Access (Claude's connector and the admin pages). The public site is separate, at
