@@ -140,6 +140,27 @@ describe("collections", () => {
     expect(html).not.toContain("Since 2014");
   });
 
+  it("puts collections in the order they were added, on the front page and in the concept list", async () => {
+    for (const path of ["/", "/concepts"]) {
+      const html = (await renderSite(await site({ collections: intros }), path))!;
+      expect(html.indexOf("<h3>The human side of work")).toBeGreaterThan(0);
+      expect(html.indexOf("<h3>The human side of work")).toBeLessThan(html.indexOf("<h3>Ethics"));
+    }
+  });
+
+  it("lists each collection's concepts in a section of its own", async () => {
+    const html = (await renderSite(await site({ collections: intros }), "/concepts"))!;
+    expect(html).toContain("4 concepts in 2 collections");
+    expect(html).toMatch(/<a class="card" href="#in-ethics"><h3>Ethics<\/h3><p>1 concept<\/p>/);
+    const [work, ethics] = html.slice(html.indexOf('<h2 id="in-human-work">')).split('<h2 id="in-ethics">Ethics</h2>');
+    expect(work).toContain('id="human-work-D"');
+    expect(work).not.toContain("respect");
+    expect(ethics).toMatch(/<a href="#ethics-R">R<\/a>.*<h3 id="ethics-R">R<\/h3><ul><li><a href="\/concepts\/ethics:respect">respect<\/a>/s);
+    const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect((await renderSite(await site(), "/concepts", new URLSearchParams("collection=ethics")))).not.toContain('id="in-ethics"');
+  });
+
   it("gives each collection a page with its own maps, sets, and filtered lists", async () => {
     const work = (await renderSite(await site({ collections: intros }), "/collections/human-work"))!;
     expect(work).toContain("<h1>The human side of work</h1>");

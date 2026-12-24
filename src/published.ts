@@ -224,12 +224,15 @@ export class Published {
     });
   }
 
-  /** Each scheme with concepts, as a collection: its introduction (or the scheme's label and description) and counts. */
+  /**
+   * Each scheme with concepts, as a collection: its introduction (or the scheme's label and description) and counts.
+   * In the order the store got them, so one added later never moves those before it.
+   */
   collections(): Promise<Collection[]> {
     return this.once("collections", async () => {
       const [intros, schemes, members, counts] = await Promise.all([
         this.intros(),
-        this.store.all<{ id: number; slug: string; label: string; description: string | null }>("SELECT id, slug, label, description FROM schemes ORDER BY lower(label)"),
+        this.store.all<{ id: number; slug: string; label: string; description: string | null }>("SELECT id, slug, label, description FROM schemes ORDER BY id"),
         this.store.all<{ scheme_id: number; id: number }>("SELECT scheme_id, id FROM concepts"),
         this.store.all<{ scheme_id: number; quotes: number; works: number }>(`SELECT c.scheme_id, COUNT(DISTINCT r.id) AS quotes, COUNT(DISTINCT r.work_id) AS works
           FROM records r JOIN record_concepts rc ON rc.record_id = r.id JOIN concepts c ON c.id = rc.concept_id GROUP BY c.scheme_id`),

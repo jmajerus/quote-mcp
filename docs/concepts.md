@@ -48,7 +48,7 @@ decide what's in it, so a work quoted in two collections is in both.
 Each collection has a page at `/collections/<scheme>`, introduced by `vocab/collections/<scheme>.md` (a
 `# Title` line, then paragraphs; see [human-work.md](../vocab/collections/human-work.md)), or by the scheme's
 label and description when there's no file. With one collection the front page shows it inline; with several,
-a card for each. "Collection" is the readers' word only: in the code and the store it's a scheme.
+a card for each, in the order they were added, and the Concepts page has a section for each. "Collection" is the readers' word only: in the code and the store it's a scheme.
 
 ## Concept sets
 

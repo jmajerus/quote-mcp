@@ -28,7 +28,8 @@ a.card:hover { border-color: var(--accent); }
 .card h3 { margin: 0 0 4px; font-size: 1rem; color: var(--accent); }
 .card p { margin: 0; color: var(--muted); font-size: 0.9rem; }
 .letters { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 8px 0 4px; }
-.az h2 { border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.az h2, .az h3 { border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.az h3 { font-size: 0.95rem; color: var(--muted); }
 .az ul, .plain-list { list-style: none; padding: 0; margin: 0; columns: 16rem; column-gap: 24px; }
 .az li, .plain-list li { break-inside: avoid; padding: 2px 0; }
 .count { color: var(--muted); font-size: 0.85rem; }
@@ -286,17 +287,29 @@ async function within(p: Published, c: Collection | null): Promise<string> {
   return c && (await p.collections()).length > 1 ? ` in <a href="/collections/${pathSegment(c.scheme)}">${esc(c.intro.title)}</a> · <a href="?">all collections</a>` : "";
 }
 
-async function conceptsPage(p: Published, params: URLSearchParams): Promise<string> {
-  const c = await chosen(p, params);
-  const list = await p.concepts(c?.scheme ?? null);
+/** Concepts under their first letters, with links to the letters. `at` starts the letters' ids, to tell one list on a page from another. */
+function atoz(list: { scheme: string; slug: string; label: string; quotes: number }[], at = "", heading = "h2"): string {
   const groups = new Map<string, typeof list>();
   for (const x of list) {
     const letter = /^[a-z]/i.test(x.label) ? x.label[0].toUpperCase() : "#";
     (groups.get(letter) ?? groups.set(letter, []).get(letter)!).push(x);
   }
-  return page(p, "Concepts", "concepts", `<h1>Concepts</h1><p class="sub">${plural(list.length, "concept")}${await within(p, c)}. A concept's count includes only what's tagged with it, not its narrower concepts.</p>
-<nav class="letters">${[...groups.keys()].map((l) => `<a href="#${l === "#" ? "other" : l}">${l}</a>`).join("")}</nav>
-<div class="az">${[...groups].map(([l, cs]) => `<h2 id="${l === "#" ? "other" : l}">${l}</h2><ul>${cs.map((x) => `<li><a href="${conceptHref(x)}">${esc(x.label)}</a> <span class="count">${x.quotes}</span></li>`).join("")}</ul>`).join("")}</div>`);
+  const id = (letter: string) => `${at}${letter === "#" ? "other" : letter}`;
+  return `<nav class="letters">${[...groups.keys()].map((l) => `<a href="#${id(l)}">${l}</a>`).join("")}</nav>
+<div class="az">${[...groups].map(([l, cs]) => `<${heading} id="${id(l)}">${l}</${heading}><ul>${cs.map((x) => `<li><a href="${conceptHref(x)}">${esc(x.label)}</a> <span class="count">${x.quotes}</span></li>`).join("")}</ul>`).join("")}</div>`;
+}
+
+/** Every concept A to Z: one collection's, or with several collections, each one's in a section of its own. */
+async function conceptsPage(p: Published, params: URLSearchParams): Promise<string> {
+  const c = await chosen(p, params);
+  const [list, all] = await Promise.all([p.concepts(c?.scheme ?? null), p.collections()]);
+  const split = !c && all.length > 1;
+  const body = split
+    ? `<div class="grid">${all.map((x) => card(`#in-${x.scheme}`, x.intro.title, plural(x.concepts, "concept"))).join("")}</div>
+${all.map((x) => `<h2 id="in-${x.scheme}">${esc(x.intro.title)}</h2>${atoz(list.filter((y) => y.scheme === x.scheme), `${x.scheme}-`, "h3")}`).join("\n")}`
+    : atoz(list);
+  return page(p, "Concepts", "concepts", `<h1>Concepts</h1><p class="sub">${plural(list.length, "concept")}${split ? ` in ${all.length} collections` : await within(p, c)}. A concept's count includes only what's tagged with it, not its narrower concepts.</p>
+${body}`);
 }
 
 async function conceptPage(p: Published, slug: string, params: URLSearchParams): Promise<string> {
