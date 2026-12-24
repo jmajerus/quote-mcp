@@ -375,7 +375,7 @@ function schemeState({ phase, through, blocked, error }: NonNullable<SchemeChoic
 }
 
 /**
- * /admin/schemes: terminology-mcp's schemes, those followed and those that could be, with a button for each.
+ * /admin/schemes: the schemes followed, and the others in terminology-mcp that suit quotes, with a button for each.
  * `failed` says why the last button did nothing.
  */
 export async function renderSchemes(follower: SchemeFollower | undefined, failed?: string): Promise<string> {
@@ -386,14 +386,13 @@ export async function renderSchemes(follower: SchemeFollower | undefined, failed
   const table = (rows: SchemeChoice[], heads: string, cells: (s: SchemeChoice) => string) => `<div class="scroll"><table><tr><th>Scheme</th><th>Terms</th>${heads}</tr>
 ${rows.map((s) => `<tr><td>${esc(s.label)} <code>${esc(s.id)}</code>${s.description ? `<br><span class="note">${esc(s.description)}</span>` : ""}</td><td>${s.terms ?? ""}</td>${cells(s)}</tr>`).join("")}</table></div>`;
   const followed = schemes.filter((s) => s.followed);
-  const ready = schemes.filter((s) => !s.followed && s.unique);
-  const not = schemes.filter((s) => !s.followed && !s.unique);
+  const ready = schemes.filter((s) => !s.followed);
   return page("Schemes", "concepts", `${top}${failed ? `<p role="alert"><span class="flag">Nothing changed</span> ${esc(failed)}</p>` : ""}
 <h2>Followed</h2>${table(followed, "<th>State</th><th></th>", (s) => `<td>${s.status ? schemeState(s.status) : ""}</td><td>${s.configured ? '<span class="note">Set in the server’s settings</span>' : button(s, "unfollow", "Stop following")}</td>`)}
 <p class="note">A scheme you stop following keeps its concepts here, and quotes keep their tags. It just gets no more updates.</p>
 <h2>Ready to follow</h2>${error ? `<p>${esc(error)}</p>` : ready.length ? `${table(ready, "<th></th>", (s) => `<td>${button(s, "follow", "Follow")}</td>`)}
 <p class="note">A followed scheme also becomes a collection on the public site.</p>` : '<p class="note">None.</p>'}
-${not.length ? `<details><summary>${not.length} can’t be followed yet</summary><p class="note">Two terms in these can have the same slug, and a concept’s address here is its slug. To follow one, set its slugs to be unique across the scheme in terminology-mcp.</p>${table(not, "", () => "")}</details>` : ""}
+<p class="note">Only vocabularies of ideas are listed: concept graphs in terminology-mcp. If one is missing, set its slugs there to be unique across the scheme.</p>
 ${!failed && followed.some((s) => s.status?.phase === "pending") ? "<script>setTimeout(() => location.reload(), 2000);</script>" : ""}`);
 }
 

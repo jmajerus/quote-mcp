@@ -22,8 +22,8 @@ import { makeStore } from "./fixture.js";
  * a tag, a link, a set, or a relation that forgot its scheme would show up here.
  */
 
-const PEACE: TermScheme = { id: "peace-studies", label: "Peace Studies", description: "How peace is made", slugScope: "scheme" };
-const HUMAN: TermScheme = { id: "human-work", label: "The human side of work", description: "Concepts from the Work Creatively site (workcreatively.org): themes in passages about people at work.", slugScope: "scheme" };
+const PEACE: TermScheme = { id: "peace-studies", label: "Peace Studies", description: "How peace is made", slugScope: "scheme", hierarchy: "graph" };
+const HUMAN: TermScheme = { id: "human-work", label: "The human side of work", description: "Concepts from the Work Creatively site (workcreatively.org): themes in passages about people at work.", slugScope: "scheme", hierarchy: "graph" };
 const term = (scheme: string, id: string, slug: string, rest: Partial<Term> = {}): Term => ({
   id, scheme, slug, label: slug.replace(/-/g, " "), altLabels: [], status: "active", broader: [], relations: [], links: [], aliases: [`quote-mcp:${scheme}:${slug}`], ...rest,
 });
@@ -357,19 +357,20 @@ describe("the server's loop", () => {
     const names = async (f: SchemeFollower) => (await f.list()).schemes.map((x) => [x.id, x.followed, x.configured]);
     const alone = async () => {
       const s = server();
-      s.state.schemes.set("loose", { id: "loose", label: "Loose", slugScope: "siblings" });
+      s.state.schemes.set("loose", { id: "loose", label: "Loose", slugScope: "siblings", hierarchy: "graph" });
+      s.state.schemes.set("markup", { id: "markup", label: "Markup", slugScope: "scheme", hierarchy: "tree" });
       const { status, follower } = await sync(s, () => {}, "human-work");
       await vi.waitFor(() => expect(s.state.reports).toHaveLength(1));
       return { s, status, follower: follower! };
     };
 
-    it("lists what terminology-mcp has, brings one that's followed, and remembers it after a restart", async () => {
+    it("lists only the schemes that suit quotes, brings one that's followed, and remembers it after a restart", async () => {
       const { s, status, follower } = await alone();
-      expect(await names(follower)).toEqual([["human-work", true, true], ["loose", false, false], ["peace-studies", false, false]]);
+      expect(await names(follower)).toEqual([["human-work", true, true], ["peace-studies", false, false]]);
       await follower.follow("peace-studies");
       await vi.waitFor(() => expect(status().schemes["peace-studies"]).toMatchObject({ phase: "ok", through: 10 }));
       await vi.waitFor(() => expect(s.state.reports.at(-1)).toMatchObject({ schemes: ["human-work", "peace-studies"] }));
-      expect((await follower.list()).schemes.find((x) => x.id === "peace-studies")).toMatchObject({ terms: 3, unique: true, followed: true, configured: false });
+      expect((await follower.list()).schemes.find((x) => x.id === "peace-studies")).toMatchObject({ terms: 3, followed: true, configured: false });
       const again = startTermSync({ file: path.join(dir, "quotes.db"), sets: [], env: { QUOTE_TERMS_SYNC: "on" }, client: s.client, intervalMs: 3_600_000, wordnet: null });
       expect(Object.keys(again.status().schemes)).toEqual(["human-work", "peace-studies"]);
     });

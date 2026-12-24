@@ -17,10 +17,11 @@ that isn't a concept is proposed to terminology-mcp from the worklist, with the 
 ### Following another scheme
 
 The store follows `human-work`, and any scheme added at `/admin/schemes` (linked from the admin home and the
-Concepts page). That page lists every scheme in terminology-mcp:
+Concepts page). That page offers only vocabularies of ideas, the kind a quote is tagged with: the concept graphs in
+terminology-mcp. Classifications and markup vocabularies, such as IASP, aren't listed.
 
-1. If the scheme is under **can't be followed yet**, set its slugs to be unique across the scheme in
-   terminology-mcp, as the store's are.
+1. If the scheme isn't on the page, set its slugs to be unique across the scheme in terminology-mcp, as the store's
+   are.
 2. Press **Follow**. Its concepts and sets arrive in a few seconds, and it's a collection on the public site from
    then on. If they can't be brought, nothing changes and the page says why.
 3. Give its collection an introduction, if its label and description aren't enough (see [Collections](#collections)).

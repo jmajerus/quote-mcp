@@ -56,7 +56,7 @@ export interface TermSet {
   id: string; scheme: string; slug: string; label: string; description?: string | null; kind?: string; ordered?: boolean; members?: string[];
   recipe?: Record<string, unknown> | null; deleted?: boolean;
 }
-export interface TermScheme { id: string; label: string; description?: string | null; slugScope?: string }
+export interface TermScheme { id: string; label: string; description?: string | null; slugScope?: string; hierarchy?: string }
 export interface Change { n: number; kind: string; terms?: string[]; after?: Term | null; afterTerms?: Term[]; afterSets?: TermSet[]; reason?: string | null }
 export interface Blocked { at: number; code: string; reason: string }
 export interface Cursor { log: string; through: number; blocked: Blocked | null }
@@ -650,8 +650,6 @@ export const termSyncEnabled = (env: NodeJS.ProcessEnv = process.env) => env.QUO
 /** A scheme on /admin/schemes: one terminology-mcp has, or one followed that it doesn't. */
 export interface SchemeChoice {
   id: string; label: string; description: string; terms: number | null;
-  /** Its slugs are unique across it, as following needs. */
-  unique: boolean;
   followed: boolean;
   /** Followed because the settings say so, so it can't be stopped from a page. */
   configured: boolean;
@@ -659,7 +657,11 @@ export interface SchemeChoice {
 }
 /** What the admin pages use to see, add, and drop schemes. */
 export interface SchemeFollower {
-  /** The followed schemes first. With terminology-mcp unreachable, only those, and `error` says so. */
+  /**
+   * The followed schemes, then those that suit quotes: concept graphs, whose terms are ideas joined to each other, with
+   * slugs unique across the scheme. The others there are classifications, markup vocabularies, and lists of things.
+   * With terminology-mcp unreachable, only the followed ones, and `error` says so.
+   */
   list(): Promise<{ schemes: SchemeChoice[]; error: string | null }>;
   /** Adds a scheme and starts a pass that brings it. Throws a ToolError, and adds nothing, when it couldn't be brought. */
   follow(scheme: string): Promise<void>;
@@ -777,14 +779,15 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
         error = (e as Error).message;
         return [];
       });
-      const choices = there.map((s): SchemeChoice => ({
-        id: s.id, label: s.label, description: s.description ?? "", terms: s.terms, unique: s.slugScope === "scheme",
+      const suits = (s: TermScheme) => s.hierarchy === "graph" && s.slugScope === "scheme";
+      const choices = there.filter((s) => s.id in followed || suits(s)).map((s): SchemeChoice => ({
+        id: s.id, label: s.label, description: s.description ?? "", terms: s.terms,
         followed: s.id in followed, configured: configured.includes(s.id), status: followed[s.id] ?? null,
       }));
       const label = db.prepare("SELECT label FROM schemes WHERE slug = ?").pluck();
       for (const [id, own] of Object.entries(followed)) {
         if (choices.some((c) => c.id === id)) continue;
-        choices.push({ id, label: (label.get(id) as string | undefined) ?? id, description: "", terms: null, unique: true, followed: true, configured: configured.includes(id), status: own });
+        choices.push({ id, label: (label.get(id) as string | undefined) ?? id, description: "", terms: null, followed: true, configured: configured.includes(id), status: own });
       }
       return { schemes: choices.sort((a, b) => Number(b.followed) - Number(a.followed) || a.label.localeCompare(b.label)), error };
     },

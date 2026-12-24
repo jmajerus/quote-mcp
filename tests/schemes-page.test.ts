@@ -9,7 +9,7 @@ import { makeStore } from "./fixture.js";
 /** /admin/schemes: what it shows, and what its buttons do. */
 
 const ok = { phase: "ok" as const, through: 10, head: 10, blocked: null, error: null, at: null };
-const choice = (id: string, rest: Partial<SchemeChoice> = {}): SchemeChoice => ({ id, label: id, description: "", terms: 3, unique: true, followed: false, configured: false, status: null, ...rest });
+const choice = (id: string, rest: Partial<SchemeChoice> = {}): SchemeChoice => ({ id, label: id, description: "", terms: 3, followed: false, configured: false, status: null, ...rest });
 const access = { lanHosts: ["127.0.0.1"] };
 let schemes: SchemeChoice[];
 let error: string | null;
@@ -26,7 +26,7 @@ const show = async () => (await fetch(`${base}/admin/schemes`)).text();
 const post = (path: string, headers: Record<string, string> = { origin: base }) => fetch(`${base}${path}`, { method: "POST", headers, redirect: "manual" });
 
 beforeEach(async () => {
-  schemes = [choice("human-work", { followed: true, configured: true, status: ok }), choice("peace-studies", { label: "Peace <Studies>" }), choice("loose", { unique: false })];
+  schemes = [choice("human-work", { followed: true, configured: true, status: ok }), choice("peace-studies", { label: "Peace <Studies>" })];
   error = null;
   follower = { list: vi.fn(async () => ({ schemes, error })), follow: vi.fn(async () => {}), unfollow: vi.fn() };
   await serve(follower);
@@ -37,8 +37,7 @@ it("offers a button only for a scheme that can be followed or stopped", async ()
   const html = await show();
   expect(html).toContain('action="/admin/schemes/peace-studies/follow"');
   expect(html).toContain("Peace &lt;Studies&gt;");
-  expect(html).toContain("1 can’t be followed yet");
-  for (const no of ["human-work/unfollow", "loose/follow", "location.reload"]) expect(html).not.toContain(no);
+  for (const no of ["human-work/unfollow", "human-work/follow", "location.reload"]) expect(html).not.toContain(no);
   expect(await (await fetch(`${base}/admin`)).text()).toContain('href="/admin/schemes"');
 });
 
