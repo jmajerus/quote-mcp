@@ -156,6 +156,18 @@ describe("names two schemes share", () => {
     expect(exportAll(db).quotes.find((q) => (q as { id?: number }).id === quote)!.tags).toContainEqual({ tag: "peace-studies:conflict", scheme: "peace-studies", concept: "conflict", origin: "person" });
   });
 
+  it("keep their relations apart in the export when schemes share slugs", () => {
+    const insert = db.prepare("INSERT INTO concept_relations (from_id, to_id, type) VALUES (?, ?, 'related')");
+    insert.run(idOf("human-work", "conflict"), idOf("peace-studies", "conflict"));
+    const out = exportAll(db), key = (scheme: string, slug: string) => `urn:quote-mcp:concept:${scheme}:${slug}`;
+    const keys = out.concepts.map((c) => c.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toEqual(expect.arrayContaining([key("human-work", "conflict"), key("peace-studies", "conflict")]));
+    expect(out.relations).toContainEqual({ from: key("peace-studies", "conflict"), to: key("peace-studies", "dignity"), type: "related" });
+    expect(out.relations).not.toContainEqual({ from: key("human-work", "conflict"), to: key("human-work", "dignity"), type: "related" });
+    expect(out.cross_scheme_relations).toEqual([{ from: key("human-work", "conflict"), to: key("peace-studies", "conflict"), type: "related" }]);
+  });
+
   it("are offered on the capture page as names that resolve to the concept picked", () => {
     const labels = (id: string) => captureSpaces(db).find((s) => s.id === id)!.concepts.map((c) => c.label);
     expect(labels("scheme:human-work")).toEqual(["abuse", "conflict", "dignity", "mobbing"]);

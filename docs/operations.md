@@ -27,7 +27,7 @@ How quote-mcp is run, configured, and deployed.
 | `quote-mcp take-corpus-quotes --skip 2` | Once: takes over corpus-mcp's own saved quotes, each checked against its book again, and prints corpus-mcp's id and the new one for each (see [the dev-brief](dev-briefs/holdings-and-quotes.md), §2.3). `--dry-run` first. |
 | `quote-mcp promote` | Lists the records the public site holds back until a person chooses them (see [the public site](public-site.md#chosen-by-a-person)); `promote 875,883 [--reason "…"]` promotes them under your login and republishes; `--undo` takes a promotion back. |
 | `quote-mcp proposals` | Agents' proposed changes to quotes' text, page, or chapter author; `--accept <n>` or `--reject <n>` (with `--note "…"`) reviews one. Accepting applies it as your edit. |
-| `npm run quotes -- export --out quotes.json` | Everything as JSON. |
+| `npm run quotes -- export --out quotes.json` | Everything as JSON. terminology-mcp's **Import graph…** reads its concepts and `relations`, one scheme at a time; relations that join two schemes are apart, in `cross_scheme_relations`, and it doesn't read those. |
 | `npm run quotes -- backup` | A SQLite backup in a `backups` folder beside the store, keeping 14. |
 | `npm run survey` | Phase 0's read-only survey of the Zotero notes. |
 | `npm run worker:load`, `npm run worker:dev` | Loads the snapshot into a local D1 and runs the public Worker on it at `http://localhost:8787`. |
