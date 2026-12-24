@@ -76,8 +76,8 @@ To promote a record, use the **Promote** button beside **Public site** on its ad
 records `unpromoted`, and the record follows the rules above again. No MCP tool promotes. `quote-mcp promote` with no ids
 lists what's held back, and why. `get_quote` returns the decision as `public`: `shown`, `reason`, `promoted`, and `sentence`
 (`starts`, `ends`, and `judged_by`: `source` or `shape`). Nothing is deleted: a held-back quote keeps its id, its citation,
-and every draft marker that names it. An admin promotion appears on the public site at the next import (within 30 minutes);
-the CLI republishes at once.
+and every draft marker that names it. A promotion, like any quote saved or edited through the server,
+reaches the public site within a minute or so: the server rebuilds the snapshot after a write, and the drain ships it.
 
 The old site's markup is tidied for display: a leftover `[bib]Key[/bib]` marker is shown as a Pandoc citekey
 (`[@Key]`), and `*emphasis*` is shown as emphasis. Drupal is retired. `quote-mcp citekeys` is the one-time

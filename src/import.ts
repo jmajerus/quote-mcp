@@ -151,6 +151,28 @@ export function rebuildSearch(db: DB): void {
     SELECT q.id, q.text, COALESCE(q.comment, ''), COALESCE((SELECT group_concat(tag, ' ') FROM quote_tags WHERE quote_id = q.id), '') FROM quotes q;`);
 }
 
+/**
+ * Links the tags and marks saved before their concept existed, now that it does: after each pass that changes the
+ * concepts (src/terminology.ts), and in each import. Returns how many quotes gained a concept.
+ */
+export function resolvePendingTags(db: DB): number {
+  return db.transaction(() => {
+    const conceptOf = conceptTags(db);
+    const linked = new Set<number>();
+    const resolveTag = db.prepare("UPDATE quote_tags SET concept_id = ? WHERE quote_id = ? AND tag = ?");
+    for (const t of db.prepare("SELECT quote_id, tag FROM quote_tags WHERE concept_id IS NULL").all() as { quote_id: number; tag: string }[]) {
+      const id = conceptOf(t.tag);
+      if (id && resolveTag.run(id, t.quote_id, t.tag).changes) linked.add(t.quote_id);
+    }
+    const resolveKwic = db.prepare("UPDATE quote_kwic SET concept_id = ? WHERE quote_id = ? AND phrase = ? AND tag = ?");
+    for (const k of db.prepare("SELECT quote_id, phrase, tag FROM quote_kwic WHERE concept_id IS NULL").all() as { quote_id: number; phrase: string; tag: string }[]) {
+      const id = conceptOf(k.tag);
+      if (id && resolveKwic.run(id, k.quote_id, k.phrase, k.tag).changes) linked.add(k.quote_id);
+    }
+    return linked.size;
+  }).immediate();
+}
+
 export function runImport(db: DB, opts: ImportOptions): ImportStats {
   const actor = opts.actor ?? "import";
   const stamp = now();
@@ -348,17 +370,7 @@ export function runImport(db: DB, opts: ImportOptions): ImportStats {
       }
     }
 
-    // Tags and marks imported before their concept existed resolve now.
-    const resolveTag = db.prepare("UPDATE quote_tags SET concept_id = ? WHERE quote_id = ? AND tag = ?");
-    for (const t of db.prepare("SELECT quote_id, tag FROM quote_tags WHERE concept_id IS NULL").all() as { quote_id: number; tag: string }[]) {
-      const id = conceptOf(t.tag);
-      if (id) resolveTag.run(id, t.quote_id, t.tag);
-    }
-    const resolveKwic = db.prepare("UPDATE quote_kwic SET concept_id = ? WHERE quote_id = ? AND phrase = ? AND tag = ?");
-    for (const k of db.prepare("SELECT quote_id, phrase, tag FROM quote_kwic WHERE concept_id IS NULL").all() as { quote_id: number; phrase: string; tag: string }[]) {
-      const id = conceptOf(k.tag);
-      if (id) resolveKwic.run(id, k.quote_id, k.phrase, k.tag);
-    }
+    resolvePendingTags(db);
 
     // --- OCR check over every quote nobody has edited, and that wasn't checked against a book's text ---
     const all = db.prepare("SELECT id, text, status, flags, edited FROM quotes WHERE kind = 'quote'").all() as { id: number; text: string; status: string; flags: string; edited: number }[];

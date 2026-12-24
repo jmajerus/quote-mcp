@@ -10,6 +10,7 @@ import { citeQuote, currentAnchor, locatorText, workSummary } from "./queries.js
 import { HELD_SQL, refreshSentences } from "./selection.js";
 import { type ConceptSet, currentSets, definitionOf, resolveSet } from "./sets.js";
 import type { Intro } from "./intro.js";
+import { takeLock } from "./lock.js";
 
 /**
  * The public snapshot: what the public site may show, copied out of the store into a SQLite database of
@@ -232,19 +233,14 @@ const LOCK_WAIT_MS = 4 * 60_000;
 /**
  * Runs a build of the snapshot at `file` while no other process builds it. The server's rebuilds, imports, and
  * deploys each run in a process of their own; without this, one that read the store earlier could finish last and
- * put back what a newer one had changed. The lock is a write transaction on an empty database beside the snapshot,
- * so the system lets go of it however the process ends.
+ * put back what a newer one had changed.
  */
 function alone<T>(file: string, build: () => T): T {
-  const lock = new Database(`${file}.lock`, { timeout: LOCK_WAIT_MS });
+  const release = takeLock(`${file}.lock`, LOCK_WAIT_MS, `Another build of ${file} has been running for ${LOCK_WAIT_MS / 60_000} minutes.`);
   try {
-    lock.exec("BEGIN IMMEDIATE");
     return build();
-  } catch (error) {
-    if ((error as { code?: string }).code === "SQLITE_BUSY" && !lock.inTransaction) throw new Error(`Another build of ${file} has been running for ${LOCK_WAIT_MS / 60_000} minutes.`);
-    throw error;
   } finally {
-    lock.close();
+    release();
   }
 }
 

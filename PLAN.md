@@ -561,7 +561,8 @@ serves and never writes.
   home server, the site stays up when the LAN or the tunnel is down, and
   Cloudflare caches it near readers. The cost is a second runtime and a site
   a little behind the store: seconds after a snapshot is rebuilt, which
-  happens after each import (every 30 minutes) and on deploy.
+  happens after each import (every 30 minutes, or on request), on deploy, and
+  after a write through the server or a change to the concepts.
 - **The snapshot** (built 2026-10-28, `src/snapshot.ts`). A SQLite database
   of public records only, built from the store with `src/public.ts`'s rules
   (the level and notes settings decide what goes in) and written beside the

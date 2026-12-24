@@ -2,6 +2,7 @@ import type { Capture } from "./mcp.js";
 import { followCalibreMatches, followReadingAliases, followReadingMatches, refreshCalibreBooks } from "./capture.js";
 import { refreshPaperItems } from "./papers.js";
 import { refreshReadingItems } from "./readings.js";
+import { oneAtATime } from "./rebuild.js";
 
 /**
  * Picks up works filed in Zotero now rather than at the next import: brings the Zotero mirror up to date, then reads
@@ -9,7 +10,7 @@ import { refreshReadingItems } from "./readings.js";
  * Zotero item's work. It also reads papers-mcp's items feed, so add_quote checks a paper just indexed against its PDF;
  * a paper is a Zotero item already, so it has nothing to fold. A service that just filed something asks for it with
  * POST /api/refresh (server.ts), as holdings-mcp, papers-mcp, and readings-mcp can be asked. Reading quote notes,
- * following anchors, and building the public snapshot stay with the import, which also catches anything a missed
+ * and following anchors stay with the import (POST /api/import runs one now), which also catches anything a missed
  * request left.
  */
 
@@ -55,19 +56,7 @@ async function refreshOnce({ writer, corpus, papers, readings, refreshZotero }: 
   return { folded, errors };
 }
 
-/**
- * One refresh at a time. Requests during a run share the one after it, since the run under way may have read the
- * feeds before what they're asking about was filed.
- */
+/** One refresh at a time; requests during a run share the one after it. */
 export function workRefresher(sources: Sources): () => Promise<RefreshResult> {
-  let running: Promise<RefreshResult> | undefined;
-  let next: Promise<RefreshResult> | undefined;
-  const start = (): Promise<RefreshResult> => (running = refreshOnce(sources).finally(() => { running = undefined; }));
-  return () => {
-    if (!running) return start();
-    return (next ??= running.then(() => {
-      next = undefined;
-      return start();
-    }));
-  };
+  return oneAtATime(() => refreshOnce(sources));
 }

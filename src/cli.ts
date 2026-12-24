@@ -16,7 +16,7 @@ import { ToolError } from "./common.js";
 import { listProposals, openReadOnly } from "./queries.js";
 import { servePublic, serveHttp, serveStdio } from "./server.js";
 import { exportAll } from "./export.js";
-import { runImport } from "./import.js";
+import { runImport, resolvePendingTags } from "./import.js";
 import { loadDictionary } from "./ocr.js";
 import { loadCollections, loadIntro, loadSiteSettings } from "./intro.js";
 import { LEVELS, type Level } from "./public.js";
@@ -30,7 +30,8 @@ import { rematchWorks } from "./rematch.js";
 import { HELD_SQL, promote, publicChooser } from "./selection.js";
 import { repairQuotes, repairReport } from "./repair.js";
 import { AUDIT_KINDS, type AuditKind, auditOf, auditStore } from "./audit.js";
-import { snapshotRebuilder } from "./rebuild.js";
+import { importer, snapshotRebuilder } from "./rebuild.js";
+import { takeLock } from "./lock.js";
 import { type SnapshotOptions, buildSnapshot, readMapsFile } from "./snapshot.js";
 import { syncLibrary } from "./sync.js";
 import { acceptHeldChange, clearCursor, followedProgress, followedSchemes, proposal, readCursor, reportProgress, runTermSync, startTermSync, terminologyClient, terminologyConfig } from "./terminology.js";
@@ -111,9 +112,21 @@ function onlyFlags(command: string, allowed: string[], removed: Record<string, s
 /** The libraries quotes come from: the primary one first, then QUOTE_ZOTERO_SOURCES. */
 const zoteroSources = (primary: string) => [...new Set([primary, ...(process.env.QUOTE_ZOTERO_SOURCES ?? "").split(",").map((s) => s.trim()).filter(Boolean)])];
 
+/** How long an import waits for another: the timer's, one asked for (POST /api/import), or one run by hand. */
+const IMPORT_WAIT_MS = 10 * 60_000;
+
 async function importCommand() {
   onlyFlags("import", ["--no-zotero"], { "--no-drupal": "the old site's import is gone, so an import reads only Zotero notes", "--dry-run": "use rematch --dry-run to see what would move" });
   const db = openDb();
+  const release = takeLock(`${process.env.QUOTE_DB ?? "data/quotes.db"}.import.lock`, IMPORT_WAIT_MS, `Another import has been running for ${IMPORT_WAIT_MS / 60_000} minutes.`);
+  try {
+    await importAll(db);
+  } finally {
+    release();
+  }
+}
+
+async function importAll(db: ReturnType<typeof openDb>) {
   const config = zoteroConfig();
   const sources = zoteroSources(config.library);
   if (!flag("--no-zotero")) {
@@ -367,11 +380,13 @@ async function serveCommand() {
   const snapshot = level() === "none" ? undefined : snapshotReader(snapshotFile());
   const site = level() === "none" ? undefined : snapshotSite(snapshotFile());
   const replica = snapshot ? startDrain(snapshotFile(), replicaStateFile(), process.env, wranglerFile()) : undefined;
-  // The concepts changed: rebuild the public snapshot, which the drain then ships. By this file's own path, so
-  // a deploy that has moved `current` but not restarted the server yet doesn't run the new release's code.
-  const rebuild = snapshotRebuilder(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), "publish", "--dry-run", "--if-public"]);
+  // The concepts or a quote changed: rebuild the public snapshot, which the drain then ships. By this file's own path,
+  // so a deploy that has moved `current` but not restarted the server yet doesn't run the new release's code.
+  const self = [...process.execArgv, fileURLToPath(import.meta.url)];
+  const rebuild = snapshotRebuilder(process.execPath, [...self, "publish", "--dry-run", "--if-public"], console.error, undefined, 3000);
+  const imports = importer(process.execPath, [...self, "import"]);
   const terms = startTermSync({ file: process.env.QUOTE_DB ?? "data/quotes.db", sets: conceptSets, onApplied: rebuild });
-  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, capture: capture(), tls: tlsListener(), previewPort, publicUrl, holdings: holdingsConfig() ?? undefined };
+  const options = { host: process.env.QUOTE_HOST ?? "0.0.0.0", port: Number(process.env.QUOTE_PORT ?? 8010), mapDir: process.env.QUOTE_MAP_DIR || undefined, sets: conceptSets, snapshot, site, replica, terms, changed: rebuild, imports, capture: capture(), tls: tlsListener(), previewPort, publicUrl, holdings: holdingsConfig() ?? undefined };
   await serveHttp(openReadOnly(), options);
   if (previewPort !== undefined) await servePublic({ ...options, port: previewPort });
 }
@@ -439,6 +454,7 @@ async function termsCommand() {
       throw new Error(at.length ? `No scheme is held at change ${n}; held: ${at.join(", ")}.` : "No scheme is held at any change.");
     }
     const result = await acceptHeldChange({ db, client, n, repointTo: option("--repoint"), scheme: held[0] });
+    resolvePendingTags(db);
     await report();
     print("Applied:", result.lines);
     console.log(`Accepted change ${n} (${result.change.kind}) for ${held[0]}; its cursor is at ${n}, and the next pass continues after it.`);
@@ -467,6 +483,8 @@ async function termsCommand() {
   }
   if (apply && failed.length < schemes.length) await report(reset);
   if (apply && changed) {
+    const linked = resolvePendingTags(db);
+    if (linked) console.log(`${linked} quote${linked === 1 ? "" : "s"} linked to concepts their tags name.`);
     const publish = snapshotOptions();
     if (publish) console.log(snapshotLine(buildSnapshot(db, publish, snapshotFile())));
   }
@@ -496,7 +514,7 @@ async function proposeCommand() {
     return;
   }
   const answer = await termsClient().propose(body);
-  console.log(`Proposed "${body.label}" as ${String(answer.slug)} (${String(answer.id)}, ${String(answer.status)}), change ${String(answer.change)}. The subscriber adds it as a provisional concept; the next import resolves the tag.`);
+  console.log(`Proposed "${body.label}" as ${String(answer.slug)} (${String(answer.id)}, ${String(answer.status)}), change ${String(answer.change)}. The subscriber adds it as a provisional concept, and links the tag to it.`);
 }
 
 async function migrateCommand() {

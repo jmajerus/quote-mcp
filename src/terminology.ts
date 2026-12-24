@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { HOME_SCHEME } from "./common.js";
 import { type DB, getMeta, now, setMeta } from "./db.js";
-import { SCHEME } from "./import.js";
+import { SCHEME, resolvePendingTags } from "./import.js";
 import { type ConceptSet, storedSets } from "./sets.js";
 import { type WordnetLookup, refreshSynsets, wordnetConfig, wordnetLookup } from "./wordnet.js";
 
@@ -669,7 +669,11 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
       const held = result.outcome === "held" ? `${result.blocked!.code}: ${result.blocked!.reason}` : null;
       if (held) say(`${scheme} from terminology-mcp held at change ${result.blocked!.at} (${result.blocked!.code}): ${result.blocked!.reason}`, held);
       Object.assign(own, { phase: held ? "held" : "ok", through: result.through, head: result.head ?? null, blocked: result.blocked ?? null, error: held });
-      return { changed: result.outcome === "applied" || result.outcome === "bootstrapped" || (result.outcome === "held" && result.lines.length > 0), reset: !!result.reset };
+      const changed = result.outcome === "applied" || result.outcome === "bootstrapped" || (result.outcome === "held" && result.lines.length > 0);
+      // Quotes tagged before the concept arrived get it now, rather than at the next import.
+      const linked = changed ? resolvePendingTags(db) : 0;
+      if (linked) console.error(`${scheme} from terminology-mcp: ${quotes(linked)} linked to concepts their tags name`);
+      return { changed, reset: !!result.reset };
     } catch (error) {
       const message = (error as Error).message;
       say(`${scheme} from terminology-mcp failed (retrying): ${message}`, message);

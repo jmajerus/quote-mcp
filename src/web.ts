@@ -16,6 +16,7 @@ import { conceptKey, includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 import { describeProvenance } from "./provenance.js";
 import type { SiteView } from "./published-sqlite.js";
+import type { Importer } from "./rebuild.js";
 import { type Held, type PublicChoice, openingWord, promote, publicChoice, readsAlone } from "./selection.js";
 import { type Synset, senseKey } from "./wordnet.js";
 
@@ -158,13 +159,23 @@ function waitingPanel(waiting: Waiting | null | undefined, work?: number): strin
 <p class="note">From holdings-mcp's checks. <a href="/admin/holdings-worklist">Review or dismiss them on holdings' worklist</a>.</p></div>`;
 }
 
-function overviewPage(db: DB, waiting?: Waiting | null): string {
+/** The import's button, and how the last one asked for went; while one runs, the page reloads until it's done. */
+function importPanel(imports: ReturnType<Importer["status"]> | undefined): string {
+  if (!imports) return "";
+  if (imports.running) return `<p class="note" role="status">Importing from Zotero…</p><script>setTimeout(() => location.reload(), 3000);</script>`;
+  const { last } = imports;
+  const at = last ? `${last.at.slice(0, 16).replace("T", " ")} UTC` : "";
+  return `<form class="filters" method="post" action="/admin/import"><button>Import now</button><span class="note">Reads new and changed quote notes from Zotero. It runs by itself every 30 minutes.</span></form>
+${last ? `<details${last.ok ? "" : " open"}><summary>${last.ok ? `Imported on request at ${at}` : `The import at ${at} failed`}</summary><pre>${esc(last.output)}</pre></details>` : ""}`;
+}
+
+function overviewPage(db: DB, waiting?: Waiting | null, imports?: ReturnType<Importer["status"]>): string {
   const o = overview(db);
   const cards = [["Quotes", o.quotes, "/admin/quotes?kind=quote"], ["Notes", o.notes, "/admin/quotes?kind=note"], ["Works", o.works, "/admin/quotes"], ["Concepts", o.concepts, "/admin/concepts"]]
     .map(([k, n, href]) => `<a class="card" href="${href}" style="text-decoration:none;color:inherit"><div class="n">${n}</div><div class="k">${k}</div></a>`).join("");
   return page("Overview", "overview", `<h1>Quotes</h1><p class="sub">Last import ${esc(String(o.last_import ?? "never").slice(0, 16).replace("T", " "))} UTC · schemes: ${o.schemes.map((s) => esc((s as { label: string }).label)).join(", ")}</p>
 <form class="filters" method="get" action="/admin/quotes"><input name="q" placeholder="${esc(JUMP_PLACEHOLDER)}" aria-label="Find quotes, or go to a quote by number"><button>Find</button></form>
-${waitingPanel(waiting)}<div class="grid">${cards}</div>${worklistTable(o.queues)}`);
+${importPanel(imports)}${waitingPanel(waiting)}<div class="grid">${cards}</div>${worklistTable(o.queues)}`);
 }
 
 function worklistTable(queues: Record<string, number>): string {
@@ -978,8 +989,8 @@ export async function saveCaptureForm(writer: DB, form: URLSearchParams, editor:
 
 /** The HTML for an /admin path, or null when there is no such page. */
 /** `site` is what the public snapshot shows (src/published-sqlite.ts snapshotSite), for each quote's public label; without it there's no public site. */
-export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null, site?: SiteView | null): string | null {
-  if (path === "/admin" || path === "/admin/") return overviewPage(db, waiting);
+export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null, site?: SiteView | null, imports?: ReturnType<Importer["status"]>): string | null {
+  if (path === "/admin" || path === "/admin/") return overviewPage(db, waiting, imports);
   if (path === "/admin/quotes") return quotesPage(db, params, waiting, site);
   if (path === "/admin/capture") return capturePage(db, params, undefined, undefined, sets);
   let m = /^\/admin\/quotes\/(\d+)$/.exec(path);

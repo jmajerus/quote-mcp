@@ -159,7 +159,7 @@ returns the term already proposed. An agent can call terminology-mcp's
 `propose_term` tool with the same fields.
 
 The term arrives through the changelog as a provisional concept. The quote's
-tags aren't changed: the next import (every 30 minutes) resolves a tag
+tags aren't changed: the pass that brings the concept resolves a tag
 whose words match the concept's label, an alternative label, or its slug.
 A misspelt tag (`flexiblity`) resolves only if the misspelling is an
 alternative label; whether to add one is terminology-mcp's call.

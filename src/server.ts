@@ -25,6 +25,7 @@ import { ToolError, overview } from "./queries.js";
 import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transcribeAudio } from "./dictate.js";
 import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
 import { type RefreshResult, workRefresher } from "./refresh.js";
+import type { Importer } from "./rebuild.js";
 import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
 
 /**
@@ -59,6 +60,10 @@ export interface ServeOptions {
   terms?: () => TermSyncStatus;
   /** add_quote's writer and corpus-mcp; without it the MCP server is read-only. */
   capture?: Capture;
+  /** Called after a request that wrote to the store through `capture`'s writer: a quote saved, edited, or promoted, say. */
+  changed?: () => void;
+  /** Runs the import on request (src/rebuild.ts importer), for POST /api/import and the Import now button; without it, only the timer does. */
+  imports?: Importer;
   /** The same server on HTTPS, so a browser can use a microphone. Absent, only HTTP is served. */
   tls?: { cert: Buffer; key: Buffer; port: number };
   /** The preview's port, when it's on, and the public site's address, for the links at /. */
@@ -269,11 +274,38 @@ async function refreshNow(refresh: (() => Promise<RefreshResult>) | undefined, r
   res.writeHead(200, json).end(JSON.stringify(result));
 }
 
+/** POST /api/import: runs the import now and answers when it's done, with what it said; 500 when it failed. */
+async function importNow(imports: Importer | undefined, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  const json = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+  if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST to import." }));
+  if (!imports) return void res.writeHead(503, json).end(JSON.stringify({ error: "This server doesn't import." }));
+  const outcome = await imports.run();
+  res.writeHead(outcome.ok ? 200 : 500, json).end(JSON.stringify(outcome));
+}
+
+/**
+ * Says when a request has written to the store, by the writer connection's own count of rows it has changed, so no
+ * kind of write has to be named here, and none can be missed.
+ */
+function writeWatch({ capture, changed }: ServeOptions): () => void {
+  if (!capture || !changed) return () => {};
+  const rows = () => capture.writer().prepare("SELECT total_changes()").pluck().get() as number;
+  let seen = rows();
+  return () => {
+    const n = rows();
+    if (n === seen) return;
+    seen = n;
+    changed();
+  };
+}
+
 export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
+  const wrote = writeWatch(options);
   const refresh = options.capture ? workRefresher(options.capture) : undefined;
   const access = options.access ?? requestAccessConfig(process.env, ["quote-mcp", "quote-mcp.localdomain"]);
   const onRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "POST") res.once("close", wrote);
     try {
       const auth = await authorizeRequest(req, url.pathname, access, options.accessKeys);
       const via = auth.via;
@@ -303,6 +335,12 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         else await refreshNow(refresh, req, res);
         return;
       }
+      if (url.pathname === "/api/import") {
+        // As /api/refresh, for a service on the LAN; a person uses the button on the admin home.
+        if (via !== "lan") res.writeHead(404, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: "Not found." }));
+        else await importNow(options.imports, req, res);
+        return;
+      }
       const readerQuotes = /^\/api\/(corpus|papers|readings)\/quotes$/.exec(url.pathname);
       if (readerQuotes || url.pathname === "/api/papers/public" || url.pathname === "/api/readings/public") {
         // For corpus-mcp's, papers-mcp's, and readings-mcp's readers and admin pages on the LAN, not for a browser behind Access.
@@ -328,6 +366,16 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
         if (req.method === "POST" && (url.pathname === "/admin/capture" || url.pathname === "/admin/capture/transcribe" || url.pathname === "/admin/capture/read" || /^\/admin\/quotes\/\d+\/(?:edit|words|promote|reads-alone)$/.test(url.pathname))) {
           await adminPost(req, res, url.pathname, options.capture, auth.via === "access" ? (auth.email ?? auth.subject ?? "access") : "lan", options.sets);
+          return;
+        }
+        if (req.method === "POST" && url.pathname === "/admin/import") {
+          if (!postedFromHere(req)) res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("Forms are taken only from this server's own pages.");
+          else if (!options.imports) res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("Importing isn't set up on this server.");
+          else {
+            // It can outlast a request through Access, so the admin home follows it.
+            void options.imports.run();
+            res.writeHead(303, { location: "/admin" }).end();
+          }
           return;
         }
         if (req.method !== "GET") {
@@ -365,7 +413,7 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         const waiting = waits ? await waitingForQuotes(db, options.holdings!.baseUrl) : null;
         let html: string | null;
         try {
-          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting, options.site?.());
+          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting, options.site?.(), options.imports?.status());
         } catch (error) {
           if (!(error instanceof ToolError)) throw error;
           res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(error.message);

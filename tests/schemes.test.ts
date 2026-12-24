@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conceptKey } from "../src/common.js";
 import type { DB } from "../src/db.js";
@@ -293,6 +294,20 @@ describe("the server's loop", () => {
     expect(s.state.reports[0]).toEqual({ log: "log-1", through: 10, label: "Quote MCP", schemes: ["human-work", "peace-studies"], reset: true });
     expect(onApplied).toHaveBeenCalledTimes(1);
     expect(status()).toMatchObject({ phase: "ok", through: 10, schemes: { "human-work": { phase: "ok" }, "peace-studies": { phase: "ok" } } });
+  });
+
+  it("links tags saved before their concept arrived, without an import", async () => {
+    const s = server();
+    const quote = tag("conflict transformation");
+    tag("peace-studies:conflict");
+    expect(getQuote(db, quote).tags.filter((t) => !t.concept)).toHaveLength(2);
+    await start(s);
+    await vi.waitFor(() => expect(s.state.reports).toHaveLength(1));
+    const after = new Database(path.join(dir, "quotes.db"), { readonly: true });
+    expect(getQuote(after, quote).tags).toEqual(expect.arrayContaining([
+      { tag: "conflict transformation", concept: "peace-studies:conflict-transformation", origin: "person" }, { tag: "peace-studies:conflict", concept: "peace-studies:conflict", origin: "person" },
+    ]));
+    after.close();
   });
 
   it("keeps following one scheme when another fails, and says which", async () => {
