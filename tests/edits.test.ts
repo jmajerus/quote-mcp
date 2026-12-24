@@ -168,13 +168,13 @@ describe("proposals", () => {
       expect((await post(a, {})).status).toBe(409);
       expect(status(a)).toMatchObject({ status: "pending" });
 
-      const accepted = await post(a, { decision: "accept", from: "worklist", note: " looks right " });
+      const accepted = await post(a, { decision: "accept", offset: "0", note: " looks right " });
       expect([accepted.status, accepted.headers.get("location")]).toEqual([303, "/admin/worklists/proposals"]);
       expect(status(a)).toEqual({ status: "accepted", reviewer: "lan", review_note: "looks right" });
       expect(getQuote(db, id)).toMatchObject({ locator: "p. 7", edited: true });
 
       const b = propose("8");
-      const rejected = await post(b, { decision: "reject", from: "https://elsewhere.test", note: " " });
+      const rejected = await post(b, { decision: "reject", note: " " });
       expect([rejected.status, rejected.headers.get("location")]).toEqual([303, `/admin/quotes/${id}`]);
       expect(status(b)).toEqual({ status: "rejected", reviewer: "lan", review_note: null });
       expect(getQuote(db, id).locator).toBe("p. 7");
@@ -186,6 +186,14 @@ describe("proposals", () => {
       db.prepare("UPDATE quotes SET locator = '14' WHERE id = ?").run(id);
       expect(await (await post(c, { decision: "accept" })).text()).toContain("changed after proposal");
       expect(getQuote(db, id).locator).toBe("p. 14");
+
+      // 52 pending: a review on the second page comes back to it, until it's empty.
+      const many = Array.from({ length: 51 }, (_, i) => propose(String(100 + i)));
+      expect(await (await fetch(`${base}/admin/worklists/proposals?offset=50`)).text()).toContain('name="offset" value="50"');
+      const reviewed = async (n: number, offset: string) => (await post(n, { decision: "reject", offset })).headers.get("location");
+      expect(await reviewed(many[50], "50")).toBe("/admin/worklists/proposals?offset=50");
+      expect(await reviewed(many[49], "50")).toBe("/admin/worklists/proposals");
+      expect(await reviewed(many[48], "//elsewhere.test")).toBe("/admin/worklists/proposals");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

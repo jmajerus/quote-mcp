@@ -9,7 +9,7 @@ import { type FiledItem, type PrintBook, filePrintBook, filedIsbn, lookupIsbn, p
 import { acceptOcrWord, editQuote, reviewProposal } from "./edits.js";
 import { emphasisHtml } from "./public.js";
 import {
-  type Proposal, QUEUES, type Queue, SEARCH_RELATIONS, ToolError, type WorkSummary, citeQuote, getConcept, getQuote, listConcepts, overview, searchQuotes, worklist,
+  type Proposal, QUEUES, type Queue, SEARCH_RELATIONS, ToolError, type WorkSummary, citeQuote, getConcept, getQuote, listConcepts, listProposals, overview, searchQuotes, worklist,
 } from "./queries.js";
 import { type ConceptSet, captureSpaces } from "./sets.js";
 import { conceptKey, includeChoice, includeValue } from "./common.js";
@@ -252,10 +252,11 @@ ${add}${body}`);
 }
 
 /**
- * One proposal as a before-and-after table, with its reason and the buttons that accept or reject it. `from` is the
- * page it's on, which the buttons come back to. A review is a person's, so it's here and in the CLI, and no MCP tool does it.
+ * One proposal as a before-and-after table, with its reason and the buttons that accept or reject it. `offset`
+ * is where the worklist's page starts, which the buttons come back to; without it, they come back to the quote. A review
+ * is a person's, so it's here and in the CLI, and no MCP tool does it.
  */
-function proposalBlock(x: Proposal, from: "quote" | "worklist"): string {
+function proposalBlock(x: Proposal, offset?: number): string {
   const label: Record<string, string> = { text: "Text", locator: "Page or location", chapter_author: "Chapter author" };
   // "When proposed" is what the proposal saw; when the quote has changed since, "Now" shows it, and accepting is refused.
   const cell = (v: string | null | undefined) => `<td class="as-typed">${esc(v ?? "—")}</td>`;
@@ -263,7 +264,7 @@ function proposalBlock(x: Proposal, from: "quote" | "worklist"): string {
 ${(Object.keys(x.change) as (keyof typeof x.change)[]).map((k) => `<tr><th>${label[k] ?? esc(k)}</th>${cell(x.before[k])}${x.stale ? cell(x.current[k]) : ""}${cell(x.change[k])}</tr>`).join("")}</table></div>
 <p class="note">${esc(x.proposer)}: ${esc(x.rationale)}${x.evidence ? ` · Evidence: ${esc(x.evidence)}` : ""}</p>
 ${x.stale ? '<p class="note">The quote has changed since, so this can only be rejected.</p>' : ""}
-<form class="review" method="post" action="/admin/proposals/${x.id}"><button disabled hidden></button><input type="hidden" name="from" value="${from}">
+<form class="review" method="post" action="/admin/proposals/${x.id}"><button disabled hidden></button>${offset === undefined ? "" : `<input type="hidden" name="offset" value="${offset}">`}
 <input name="note" maxlength="500" placeholder="Note for the history (optional)" aria-label="Note on proposal ${x.id}">
 ${x.stale ? "" : `<button name="decision" value="accept" aria-label="Accept proposal ${x.id}">Accept</button>`}<button class="second" name="decision" value="reject" aria-label="Reject proposal ${x.id}">Reject</button></form>`;
 }
@@ -278,7 +279,11 @@ export function saveReview(writer: DB, path: string, form: URLSearchParams, edit
     const decision = form.get("decision");
     if (decision !== "accept" && decision !== "reject") throw new ToolError("Choose Accept or Reject.");
     const { quote } = reviewProposal(writer, id, decision, editor, form.get("note")?.trim() || undefined);
-    return { redirect: form.get("from") === "worklist" ? worklistPath : `/admin/quotes/${quote.id}` };
+    if (!form.has("offset")) return { redirect: `/admin/quotes/${quote.id}` };
+    // Back to the same page of the worklist, or the last one when this was the only proposal left on it.
+    const lastPage = Math.floor(Math.max(listProposals(writer).total - 1, 0) / WORKLIST_PAGE) * WORKLIST_PAGE;
+    const offset = Math.min(Math.max(Math.trunc(Number(form.get("offset"))) || 0, 0), lastPage);
+    return { redirect: `${worklistPath}${qs({ offset: offset ? String(offset) : undefined })}` };
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
     return { status: 409, html: page("Proposal", "worklists", `<h1>Proposal ${id}</h1><p class="error">${esc(error.message)}</p><p><a href="${worklistPath}">Proposed changes to review</a></p>`) };
@@ -307,7 +312,7 @@ ${note ? (q.note ? `<div class="words">${esc(q.note)}</div>` : '<p class="note">
     ["Opening", openingRow(id, openingWord(db, id))],
     ["Public site", publicRow({ id, kind: q.kind, status: q.status }, q.public, site)],
   ])}</table></div>
-${(q.proposals as Proposal[]).length ? `<h2>Proposed changes</h2>${(q.proposals as Proposal[]).map((x) => proposalBlock(x, "quote")).join("")}` : ""}
+${(q.proposals as Proposal[]).length ? `<h2>Proposed changes</h2>${(q.proposals as Proposal[]).map((x) => proposalBlock(x)).join("")}` : ""}
 <h2>Citation</h2>${c.pandoc ? `<p><code>${esc(c.pandoc)}</code></p>` : ""}${c.warnings.map((w) => `<p class="note">${esc(w)}</p>`).join("")}
 <details><summary>CSL JSON</summary><pre>${esc(JSON.stringify(c.csl, null, 2))}</pre></details>
 <h2>History</h2><div class="scroll"><table><tr><th>When</th><th>What</th><th>Why</th></tr>
@@ -456,9 +461,12 @@ function shellWord(s: string): string {
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
+/** How many a page of a worklist shows. */
+const WORKLIST_PAGE = 50;
+
 function worklistPage(db: DB, queue: Queue, p: URLSearchParams, site?: SiteView | null): string {
   const offset = Number(p.get("offset") ?? 0);
-  const r = worklist(db, queue, { offset, limit: 50 }) as Record<string, unknown> & { total: number; offset: number; limit: number };
+  const r = worklist(db, queue, { offset, limit: WORKLIST_PAGE }) as Record<string, unknown> & { total: number; offset: number; limit: number };
   let body = "";
   if ("works" in r) {
     const works = r.works as { id: number; title: string; authors: string[]; year: string | null; isbn: string | null; quotes: number; drupal_nid: string | null; candidates: { key: string; title: string | null; date: string | null; citekey: string | null }[] }[];
@@ -467,7 +475,7 @@ ${works.map((w) => `<tr><td><a href="/admin/quotes${qs({ work: w.title })}"><cit
 <td>${queue === "ambiguous_works" ? w.candidates.map((c) => `<a href="zotero://select/library/items/${esc(c.key)}">${esc(c.key)}</a> ${esc((c.date ?? "").slice(0, 4))}${c.citekey ? ` <code>${esc(c.citekey)}</code>` : ""}`).join("<br>") : esc(w.isbn)}</td></tr>`).join("")}</table></div>`;
   } else if ("proposals" in r) {
     body = `<p>An agent proposed each of these. Accepting one makes it your edit; rejecting it leaves the quote as it is.</p>
-${(r.proposals as (Proposal & { quote: { id: number; text: string; work: string | null } })[]).map((x) => `<div class="result"><p class="text"><a href="/admin/quotes/${x.quote.id}">#${x.quote.id}</a> ${x.quote.work ? `<cite>${esc(x.quote.work)}</cite>` : ""}</p>${proposalBlock(x, "worklist")}</div>`).join("")}`;
+${(r.proposals as (Proposal & { quote: { id: number; text: string; work: string | null } })[]).map((x) => `<div class="result"><p class="text"><a href="/admin/quotes/${x.quote.id}">#${x.quote.id}</a> ${x.quote.work ? `<cite>${esc(x.quote.work)}</cite>` : ""}</p>${proposalBlock(x, r.offset)}</div>`).join("")}`;
   } else if ("tags" in r) {
     const tags = r.tags as { tag: string; quotes: number }[];
     body = `<p>terminology-mcp holds the concepts. To make a tag one, propose it there with a quote as evidence; the quote's tag stays as it is, and resolves once the concept arrives. It's proposed to <code>human-work</code> unless you add <code>--scheme &lt;slug&gt;</code>.</p>
