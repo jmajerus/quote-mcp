@@ -1,6 +1,6 @@
 import type { Collection, PublicRecord, Published } from "./published.js";
 import { pathSegment, queryString, queryValue } from "./urls.js";
-import { quoteHtml } from "./public.js";
+import { quoteHtml, withoutBlockMarks } from "./public.js";
 import { SEARCH_RELATIONS, ToolError, conceptKey, includeChoice, includeValue } from "./common.js";
 import { CSS, esc } from "./style.js";
 
@@ -116,7 +116,7 @@ function words(r: PublicRecord): string {
 }
 
 function quoteItem(r: PublicRecord, full = false, here?: { id: number; href: string | null }): string {
-  const text = !full && r.snippet ? `<p>${esc(r.snippet).replace(/«/g, "<mark>").replace(/»/g, "</mark>")}</p>` : words(r);
+  const text = !full && r.snippet ? `<p>${esc(r.kind === "note" ? r.snippet : withoutBlockMarks(r.snippet)).replace(/«/g, "<mark>").replace(/»/g, "</mark>")}</p>` : words(r);
   return `<li><a class="permalink" href="/quotes/${r.id}" title="This ${r.kind}'s page, with how to cite it">#${r.id}</a>${text}${source(r, here)}${conceptChips(r)}</li>`;
 }
 

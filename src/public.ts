@@ -52,9 +52,33 @@ export function withoutEmphasis(t: string): string {
   return t.replace(EMPHASIS, (_, before: string, words: string) => `${before}${words}`);
 }
 
-/** Quote text as HTML: escaped, with the old site's emphasis as <em>. */
+/** The mark that starts each line of a block quotation inside a quote, as in Markdown: "> " or a bare ">". */
+const BLOCK_MARK = /^>(?: |$)/;
+
+/** Text with the marks of any block quotation inside it taken out. */
+export function withoutBlockMarks(t: string): string {
+  return t.replace(new RegExp(BLOCK_MARK, "gm"), "");
+}
+
+/** Quote text as HTML for a public page: as textHtml, with a leftover [bib] marker as its citekey. */
 export function quoteHtml(text: string): string {
-  return emphasisHtml(plainText(text));
+  return textHtml(plainText(text));
+}
+
+/** Quote text as HTML: escaped, with *emphasis* as <em> and lines marked "> " as a block quotation of their own. */
+export function textHtml(t: string): string {
+  const runs: { block: boolean; lines: string[] }[] = [];
+  for (const line of t.split("\n")) {
+    const block = BLOCK_MARK.test(line);
+    if (runs.at(-1)?.block !== block) runs.push({ block, lines: [] });
+    runs.at(-1)!.lines.push(block ? line.replace(BLOCK_MARK, "") : line);
+  }
+  if (!runs.some((r) => r.block)) return emphasisHtml(t);
+  // The page keeps line breaks, and the block has its own margins, so the blank lines around it go.
+  return runs.map((r) => {
+    const html = emphasisHtml(r.lines.join("\n").replace(/^\n+|\n+$/g, ""));
+    return r.block ? `<blockquote class="inner">${html}</blockquote>` : html;
+  }).join("");
 }
 
 /** Text as HTML, escaped, with *emphasis* as <em>; the admin pages use it as it is, [bib] markers and all. */

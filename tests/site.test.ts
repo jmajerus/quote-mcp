@@ -287,6 +287,12 @@ describe("old-site markup in quote text", () => {
     expect(quoteHtml("5 * 3 = 15, 2 * 2")).toBe("5 * 3 = 15, 2 * 2");
   });
 
+  it("shows lines marked > as a block quotation inside the quote", () => {
+    expect(quoteHtml("As he said:\n\n> Laugh *at* your <boss>.\n>\n> Then go.\n\nSo there."))
+      .toBe('As he said:<blockquote class="inner">Laugh <em>at</em> your &lt;boss&gt;.\n\nThen go.</blockquote>So there.');
+    expect(quoteHtml("Two\n\nparagraphs, 5 > 3\n>9")).toBe("Two\n\nparagraphs, 5 &gt; 3\n&gt;9");
+  });
+
   it("writes BibTeX from CSL", async () => {
     expect(bibtex({ type: "book", title: "Mobbing", author: [{ family: "Davenport", given: "Noa" }, { literal: "Civil {Society}" }], issued: { "date-parts": [[1999]] }, publisher: "Civil Society Pub.", ISBN: "9780966480397" }, "davenport1999mobbing"))
       .toBe("@book{davenport1999mobbing,\n  author = {Davenport, Noa and Civil Society},\n  title = {Mobbing},\n  year = {1999},\n  publisher = {Civil Society Pub.},\n  isbn = {9780966480397}\n}");

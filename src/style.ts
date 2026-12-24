@@ -71,6 +71,7 @@ button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid
 .result .badges .status .kind:last-child { margin-right: 0; }
 .meta { color: var(--muted); font-size: 0.87rem; }
 blockquote { margin: 0 0 10px; padding: 12px 16px; background: var(--quote); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; white-space: pre-wrap; }
+blockquote blockquote.inner { margin: 10px 0 10px 1.4em; padding: 2px 0 2px 14px; background: none; border-left: 3px solid var(--border); border-radius: 0; }
 .chip { display: inline-block; background: var(--chip); color: var(--chip-text); border-radius: 999px; padding: 1px 9px; font-size: 0.82rem; margin: 2px 4px 2px 0; text-decoration: none; }
 .kind { display: inline-block; border: 1px solid var(--border); color: var(--muted); border-radius: 4px; padding: 0 6px; font-size: 0.78rem; margin-right: 4px; }
 .kind.held { border-style: dashed; }

@@ -7,7 +7,7 @@ import type { Waiting, WaitingItem } from "./holdings-worklist.js";
 import { type MirrorBook, type WorkHit, getWork, saveSpokenQuote, searchMirror, searchWorks } from "./dictate.js";
 import { type FiledItem, type PrintBook, filePrintBook, filedIsbn, lookupIsbn, printBookFromForm, rememberFiledItem, canonicalIsbn } from "./isbn.js";
 import { acceptOcrWord, editQuote, reviewProposal } from "./edits.js";
-import { emphasisHtml } from "./public.js";
+import { emphasisHtml, textHtml, withoutBlockMarks } from "./public.js";
 import {
   type Proposal, QUEUES, type Queue, SEARCH_RELATIONS, ToolError, type WorkSummary, citeQuote, getConcept, getQuote, listConcepts, listProposals, overview, searchQuotes, worklist,
 } from "./queries.js";
@@ -122,8 +122,8 @@ function statusBadges(q: Listed, l: PublicLabel | null): string {
 
 function quoteCard(q: Listed, p: PublicChoice, site?: SiteView | null): string {
   const l = publicLabel(q, p, site);
-  const words = q.kind === "note" ? q.note ?? "" : q.text;
-  const text = q.snippet ? emphasisHtml(q.snippet).replace(/«/g, "<mark>").replace(/»/g, "</mark>") : emphasisHtml(words.length > 420 ? `${words.slice(0, 420)}…` : words);
+  const words = q.kind === "note" ? q.note ?? "" : withoutBlockMarks(q.text);
+  const text = q.snippet ? emphasisHtml(q.kind === "note" ? q.snippet : withoutBlockMarks(q.snippet)).replace(/«/g, "<mark>").replace(/»/g, "</mark>") : emphasisHtml(words.length > 420 ? `${words.slice(0, 420)}…` : words);
   return `<div class="result${l?.tint ? " public" : ""}"><p class="text"><a href="/admin/quotes/${q.id}"${q.generative ? ' title="Saved by a generative agent"' : ""}>${q.label}</a> ${q.kind === "note" ? '<span class="kind">note</span> ' : ""}${text}</p>
 <div class="meta">${workLine(q.work, q.attribution)}${q.locator ? ` · ${esc(q.locator)}` : ""}${q.chapter_author ? ` · by ${esc(q.chapter_author)}` : ""}</div>
 <div class="badges">${tagChips(q.tags)}${q.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}${statusBadges(q, l)}</div></div>`;
@@ -298,7 +298,7 @@ function quotePage(db: DB, id: number, site?: SiteView | null): string {
   const name = `${note ? "Note" : "Quote"} ${q.label}`;
   const another = q.work ? ` · <a href="/admin/capture?work=${q.work.id}">Add a quote</a>` : "";
   return page(name, "quotes", `<h1>${name}</h1><p class="sub">${note ? "your own words, no quoted text" : `${esc(q.status)} · grade ${esc(q.grade)}`}${q.edited ? " · edited" : ""} · <a href="/admin/quotes/${id}/edit">Edit</a>${another}</p>
-${note ? (q.note ? `<div class="words">${esc(q.note)}</div>` : '<p class="note">Tags only.</p>') : `<blockquote>${emphasisHtml(q.text)}</blockquote>`}
+${note ? (q.note ? `<div class="words">${esc(q.note)}</div>` : '<p class="note">Tags only.</p>') : `<blockquote>${textHtml(q.text)}</blockquote>`}
 <div class="meta">${workLine(q.work, q.attribution)}${q.locator ? ` · ${esc(q.locator)}` : ""}</div>
 <p>${tagChips(q.tags)}${q.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join("")}</p>
 <h2>Details</h2><div class="scroll"><table>${rows([

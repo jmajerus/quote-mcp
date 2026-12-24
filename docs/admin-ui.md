@@ -87,10 +87,12 @@ acceptance is kept, and the next import won't flag it. A quote checked against i
   `[emphasis added]`;
 - `*asterisks*` around words you italicise, shown in italics here and on the public site, and as Markdown
   emphasis in a citation;
+- `> ` at the start of each line of a block quotation inside the quote (a source quoting someone else), shown indented
+  here and on the public site, and as a Markdown block quotation in a citation;
 - `…` (or `...`, `[…]`) where words are left out;
 - spacing and line breaks, such as joining lines an EPUB broke mid-sentence.
 
-Taking out the brackets and asterisks has to leave the book's words, in order, with any omitted ones where
+Taking out the brackets, asterisks, and `> ` marks has to leave the book's words, in order, with any omitted ones where
 the ellipses are, so a changed or replaced word (`[Smith]` in place of `he`) is refused. The check is
 against the passage as the book has it, so words you left out can be put back later. If the quote changed after you opened the form, the save is refused and the form shows it as it
 is now. A form posted from anywhere but these pages is refused.

@@ -151,6 +151,9 @@ describe("proposals", () => {
     editQuote(db, { id, text: "Everyone deserves *dignity* [emphasis added]." }, "jo@example.org");
     expect(renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())).toContain("Everyone deserves <em>dignity</em> [emphasis added].");
     expect(renderAdmin(db, "/admin/quotes", new URLSearchParams({ q: "dignity" }))).toContain("<em><mark>dignity</mark></em>");
+    editQuote(db, { id, text: "As he said:\n\n> Everyone deserves dignity." }, "jo@example.org");
+    expect(renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())).toContain('As he said:<blockquote class="inner">Everyone deserves dignity.</blockquote>');
+    expect(renderAdmin(db, "/admin/quotes", new URLSearchParams({ q: "dignity" }))).not.toContain("&gt; ");
   });
 
   it("is accepted or rejected from its buttons, only on this server's own pages", async () => {
@@ -497,6 +500,7 @@ describe("a reader's marks in a verified quote", () => {
   it("keeps the book's own asterisks, and matches whole words beside an ellipsis", () => {
     expect(fromBook("2 3", "2 * 3")).toBe(false);
     expect(fromBook("2 * 3", "2 * 3")).toBe(true);
+    expect(fromBook("As he said:\n\n> Laugh at [the] boss.", "As he said: Laugh at boss.")).toBe(true);
     expect(fromBook("*2* * 3", "2 * 3")).toBe(true);
     expect(fromBook("on … two", "one two")).toBe(false);
     expect(fromBook("one … two", "one and two")).toBe(true);

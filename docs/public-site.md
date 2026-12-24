@@ -80,7 +80,7 @@ and every draft marker that names it. A promotion, like any quote saved or edite
 reaches the public site within a minute or so: the server rebuilds the snapshot after a write, and the drain ships it.
 
 The old site's markup is tidied for display: a leftover `[bib]Key[/bib]` marker is shown as a Pandoc citekey
-(`[@Key]`), and `*emphasis*` is shown as emphasis. Drupal is retired. `quote-mcp citekeys` is the one-time
+(`[@Key]`), `*emphasis*` is shown as emphasis, and lines starting `> ` as a block quotation inside the quote. Drupal is retired. `quote-mcp citekeys` is the one-time
 migration that writes each marker's Better BibTeX citekey into the stored text and comments. A snapshot
 then expands those citekeys the way Pandoc does, in Chicago author-date: `[@ryan1991driving, p. 12]` is
 shown as `(Ryan and Oestreich 1991, 12)`. A key with no CSL record stays `[@Key]`, as does a key shared by

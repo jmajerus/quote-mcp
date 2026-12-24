@@ -2,7 +2,7 @@ import { type CorpusClient, conceptOf } from "./capture.js";
 import { ToolError } from "./common.js";
 import { type DB, now } from "./db.js";
 import { type Suspect, addKnownWords, dictionaryForm, loadDictionary, suspectTokens } from "./ocr.js";
-import { withoutEmphasis } from "./public.js";
+import { withoutBlockMarks, withoutEmphasis } from "./public.js";
 import { type ProposalFields as Fields, conceptLabels, currentAnchor, getQuote, locatorText, parseLocator, proposal } from "./queries.js";
 import { gradeOfFlags } from "./parse.js";
 import { anchorService } from "./papers.js";
@@ -301,8 +301,8 @@ export function acceptOcrWord(db: DB, id: number, word: string, actor: string) {
   })();
 }
 
-/** Text compared loosely: spacing collapsed, and *emphasis* pairs' asterisks dropped, since they're a reader's mark. */
-const plain = (t: string) => withoutEmphasis(t).replace(/\s+/g, " ").trim();
+/** Text compared loosely: spacing collapsed, and *emphasis* pairs' asterisks and block quotations' "> " dropped, since they're a reader's marks. */
+const plain = (t: string) => withoutEmphasis(withoutBlockMarks(t)).replace(/\s+/g, " ").trim();
 /** An omission: …, ..., or either in brackets. */
 const ELLIPSIS = /\s*(?:\[\s*(?:…|\.\s?\.\s?\.)\s*\]|…|\.\s?\.\s?\.)\s*/g;
 /** Punctuation a quoter drops beside an ellipsis ("facts, … men" for "facts, about daily men"). */
