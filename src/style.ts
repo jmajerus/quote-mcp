@@ -48,6 +48,9 @@ form.edit label.check { font-weight: 400; display: flex; gap: 6px; align-items: 
 form.edit label.check input { width: auto; }
 form.accept { display: inline; }
 form.accept button { background: none; border: none; padding: 0 4px; color: var(--accent); font: inherit; cursor: pointer; }
+form.review { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+form.review input[name="note"] { flex: 1 1 220px; min-width: 0; font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
+button.second { background: var(--surface); color: var(--accent); }
 form.edit input, form.edit textarea, form.edit select { font: inherit; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
 form.edit textarea { min-height: 7em; resize: vertical; }
 form.edit textarea[readonly] { background: transparent; color: var(--muted); }
@@ -77,6 +80,7 @@ blockquote { margin: 0 0 10px; padding: 12px 16px; background: var(--quote); bor
 table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 0.92rem; }
 th { color: var(--muted); font-weight: 600; font-size: 0.82rem; }
+td.as-typed { white-space: pre-wrap; }
 .scroll { overflow-x: auto; }
 pre { background: var(--quote); padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 0.82rem; }
 mark { background: var(--warn-bg); color: inherit; }

@@ -1,7 +1,7 @@
 # The admin pages
 
 The admin pages at `/admin` show everything in the store, including what's private: unparsed quotes,
-flags, notes, and history. A quote or note can be edited there (below); everything else is read-only. On the LAN they're at
+flags, notes, and history. A quote or note can be edited there, and agents' proposed changes reviewed (below); everything else is read-only. On the LAN they're at
 `http://quote-mcp.localdomain:8000/admin`; from outside, at `https://quote-mcp.majerus.us/admin`, behind
 Cloudflare Access. They're never part of the public site.
 
@@ -62,7 +62,10 @@ number as a word.
   **Edit** and add what the word refers to in brackets after it, or quote from earlier. See
   [A quote that reads alone](tools.md#a-quote-that-reads-alone).
 - The citation: the Pandoc form, what to check, and the CSL JSON.
-- Proposed changes from agents, before and after, with the command that accepts one.
+- Proposed changes from agents, before and after. **Accept** applies one as your edit, recorded under your Access email
+  (`lan` on the LAN); **Reject** leaves the quote as it is. A note, if you give one, goes into the history. When the quote
+  has changed since, only **Reject** is offered. The same buttons are on the worklist, and `quote-mcp proposals` does it on
+  the server.
 - Its history.
 
 ## Editing a quote or note

@@ -131,22 +131,72 @@ describe("proposals", () => {
     const html = renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())!;
     expect(html).toContain("<th>Now</th>");
     expect(html).toContain("p. 14");
-    expect(html).toContain(`quote-mcp proposals --reject ${proposal.id}`);
+    expect(html).toContain("this can only be rejected");
+    expect(html).toContain('value="reject"');
+    expect(html).not.toContain('value="accept"');
   });
 
-  it("shows on the admin pages, with the command that accepts it", () => {
+  it("shows on the admin pages, with the buttons that review it", () => {
     const id = byText("Everyone deserves dignity");
     const { proposal } = proposeFix(db, { id, locator: "7", rationale: "Checked <the> book" }, "agent");
     for (const path of ["/admin/worklists/proposals", `/admin/quotes/${id}`]) {
       const html = renderAdmin(db, path, new URLSearchParams())!;
       expect(html).toContain(`Proposal ${proposal.id}`);
-      expect(html).toContain(`quote-mcp proposals --accept ${proposal.id}`);
+      expect(html).toContain(`action="/admin/proposals/${proposal.id}"`);
+      expect(html).toContain('value="accept"');
+      expect(html).toContain('value="reject"');
       expect(html).toContain("Checked &lt;the&gt; book");
     }
     expect(renderAdmin(db, "/admin/worklists", new URLSearchParams())).toContain("Proposed changes to review");
     editQuote(db, { id, text: "Everyone deserves *dignity* [emphasis added]." }, "jo@example.org");
     expect(renderAdmin(db, `/admin/quotes/${id}`, new URLSearchParams())).toContain("Everyone deserves <em>dignity</em> [emphasis added].");
     expect(renderAdmin(db, "/admin/quotes", new URLSearchParams({ q: "dignity" }))).toContain("<em><mark>dignity</mark></em>");
+  });
+
+  it("is accepted or rejected from its buttons, only on this server's own pages", async () => {
+    const id = byText("Everyone deserves dignity");
+    const propose = (locator: string) => proposeFix(db, { id, locator, rationale: "my copy" }, "agent").proposal.id;
+    const status = (n: number) => db.prepare("SELECT status, reviewer, review_note FROM proposals WHERE id = ?").get(n);
+    const server = await serveHttp(db, { host: "127.0.0.1", port: 0, access: { lanHosts: ["127.0.0.1"] }, capture: { writer: () => db, corpus: null, primary: "users/1" } });
+    const base = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+    const post = (n: number, fields: Record<string, string>, origin = base) => fetch(`${base}/admin/proposals/${n}`, {
+      method: "POST", redirect: "manual", body: new URLSearchParams(fields), headers: { origin },
+    });
+    try {
+      const a = propose("7");
+      expect((await post(a, { decision: "accept" }, "http://elsewhere.test")).status).toBe(403);
+      expect((await post(a, {})).status).toBe(409);
+      expect(status(a)).toMatchObject({ status: "pending" });
+
+      const accepted = await post(a, { decision: "accept", offset: "0", note: " looks right " });
+      expect([accepted.status, accepted.headers.get("location")]).toEqual([303, "/admin/worklists/proposals"]);
+      expect(status(a)).toEqual({ status: "accepted", reviewer: "lan", review_note: "looks right" });
+      expect(getQuote(db, id)).toMatchObject({ locator: "p. 7", edited: true });
+
+      const b = propose("8");
+      const rejected = await post(b, { decision: "reject", note: " " });
+      expect([rejected.status, rejected.headers.get("location")]).toEqual([303, `/admin/quotes/${id}`]);
+      expect(status(b)).toEqual({ status: "rejected", reviewer: "lan", review_note: null });
+      expect(getQuote(db, id).locator).toBe("p. 7");
+
+      const again = await post(b, { decision: "accept" });
+      expect(again.status).toBe(409);
+      expect(await again.text()).toContain("already rejected");
+      const c = propose("9");
+      db.prepare("UPDATE quotes SET locator = '14' WHERE id = ?").run(id);
+      expect(await (await post(c, { decision: "accept" })).text()).toContain("changed after proposal");
+      expect(getQuote(db, id).locator).toBe("p. 14");
+
+      // 52 pending: a review on the second page comes back to it, until it's empty.
+      const many = Array.from({ length: 51 }, (_, i) => propose(String(100 + i)));
+      expect(await (await fetch(`${base}/admin/worklists/proposals?offset=50`)).text()).toContain('name="offset" value="50"');
+      const reviewed = async (n: number, offset: string) => (await post(n, { decision: "reject", offset })).headers.get("location");
+      expect(await reviewed(many[50], "50")).toBe("/admin/worklists/proposals?offset=50");
+      expect(await reviewed(many[49], "50")).toBe("/admin/worklists/proposals");
+      expect(await reviewed(many[48], "//elsewhere.test")).toBe("/admin/worklists/proposals");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("rejects, refuses a stale accept, and keeps a verified quote's text the book's", () => {

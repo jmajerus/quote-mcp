@@ -26,7 +26,7 @@ import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transc
 import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
 import { type RefreshResult, workRefresher } from "./refresh.js";
 import type { Importer } from "./rebuild.js";
-import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, renderSchemes, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReadsAlone } from "./web.js";
+import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, renderSchemes, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReview, saveReadsAlone } from "./web.js";
 
 /**
  * Streamable HTTP at /mcp (stateless: a fresh server per request, JSON responses), the admin pages at
@@ -254,7 +254,7 @@ async function adminPost(req: http.IncomingMessage, res: http.ServerResponse, pa
     sendHtml(res, await saveCaptureForm(capture.writer(), form, editor, { corpus: capture.corpus, primary: capture.primary, refreshZotero: capture.refreshZotero, filePrintBook: capture.filePrintBook, sets }));
     return;
   }
-  sendHtml(res, saveAcceptedWord(capture.writer(), path, form, editor) ?? saveReadsAlone(capture.writer(), path, editor) ?? savePromotion(capture.writer(), path, form, editor) ?? saveAdminEdit(capture.writer(), path, form, editor, sets));
+  sendHtml(res, saveAcceptedWord(capture.writer(), path, form, editor) ?? saveReadsAlone(capture.writer(), path, editor) ?? savePromotion(capture.writer(), path, form, editor) ?? saveReview(capture.writer(), path, form, editor) ?? saveAdminEdit(capture.writer(), path, form, editor, sets));
 }
 
 /** holdings-mcp's address for a browser: this request's host with quote-mcp's name changed to holdings-mcp's, else the LAN base. */
@@ -366,7 +366,7 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         return;
       }
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
-        if (req.method === "POST" && (url.pathname === "/admin/capture" || url.pathname === "/admin/capture/transcribe" || url.pathname === "/admin/capture/read" || /^\/admin\/quotes\/\d+\/(?:edit|words|promote|reads-alone)$/.test(url.pathname))) {
+        if (req.method === "POST" && (url.pathname === "/admin/capture" || url.pathname === "/admin/capture/transcribe" || url.pathname === "/admin/capture/read" || /^\/admin\/(?:quotes\/\d+\/(?:edit|words|promote|reads-alone)|proposals\/\d+)$/.test(url.pathname))) {
           await adminPost(req, res, url.pathname, options.capture, auth.via === "access" ? (auth.email ?? auth.subject ?? "access") : "lan", options.sets);
           return;
         }
