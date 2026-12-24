@@ -3,6 +3,7 @@ import { HOME_SCHEME, ToolError } from "./common.js";
 import { type DB, getMeta, now, setMeta } from "./db.js";
 import { SCHEME, resolvePendingTags } from "./import.js";
 import { oneAtATime } from "./rebuild.js";
+import { HELD_SQL } from "./selection.js";
 import { type ConceptSet, storedSets } from "./sets.js";
 import { type WordnetLookup, refreshSynsets, wordnetConfig, wordnetLookup } from "./wordnet.js";
 
@@ -655,7 +656,9 @@ export interface SchemeChoice {
   configured: boolean;
   status: SchemeSyncStatus | null;
 }
-/** What the admin pages use to see, add, and drop schemes. */
+/** How long a page waits for the concepts it proposed. A slow pass finishes after the page has answered. */
+const PROPOSED_WAIT_MS = 5_000;
+/** What the admin pages use to see, add, and drop schemes, and to make tags concepts. */
 export interface SchemeFollower {
   /**
    * The followed schemes, then those that suit quotes: concept graphs, whose terms are ideas joined to each other, with
@@ -667,6 +670,13 @@ export interface SchemeFollower {
   follow(scheme: string): Promise<void>;
   /** Stops following a scheme that was added. Its concepts and cursor stay, so following it again carries on. */
   unfollow(scheme: string): void;
+  /** The followed schemes, from the store alone: where a tag can be made a concept. */
+  followed(): { id: string; label: string }[];
+  /**
+   * Proposes tags that aren't concepts to a followed scheme, each with a quote that has it, then waits a few seconds
+   * for the pass that brings them and links their quotes. One that's refused doesn't stop the others.
+   */
+  propose(tags: string[], scheme: string): Promise<{ proposed: string[]; failed: { tag: string; reason: string }[] }>;
 }
 /** `follower` is absent while following is off. */
 export interface TermSync { status: () => TermSyncStatus; follower?: SchemeFollower }
@@ -809,6 +819,34 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
       delete status[scheme];
       void run();
     },
+    followed() {
+      const label = db.prepare("SELECT label FROM schemes WHERE slug = ?").pluck();
+      return followedSchemes(db, env).map((id) => ({ id, label: (label.get(id) as string | undefined) ?? id }));
+    },
+    async propose(tags, scheme) {
+      const followed = followedSchemes(db, env);
+      if (!followed.includes(scheme)) throw new ToolError(`${scheme || "That"} isn't a scheme followed here.`);
+      const proposed: string[] = [];
+      const failed: { tag: string; reason: string }[] = [];
+      for (const tag of tags) {
+        // A tag written scheme:name says which scheme it's for.
+        const named = followed.find((s) => tag.toLowerCase().startsWith(`${s}:`));
+        try {
+          await target.propose(proposal(db, tag, named ? { scheme: named, label: tag.slice(named.length + 1).trim() } : { scheme }));
+          proposed.push(tag);
+        } catch (error) {
+          const refused = error instanceof TerminologyError ? error.body?.error : undefined;
+          failed.push({ tag, reason: typeof refused === "string" ? refused : (error as Error).message });
+          if (error instanceof TerminologyError && error.status === 0) break;
+        }
+      }
+      if (proposed.length) {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([run(), new Promise((resolve) => { timer = setTimeout(resolve, PROPOSED_WAIT_MS); })]);
+        clearTimeout(timer);
+      }
+      return { proposed, failed };
+    },
   };
   return {
     follower,
@@ -823,25 +861,25 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
 
 /**
  * A proposal to terminology-mcp for a tag that isn't a concept, with a quote that uses it as evidence
- * (POST /api/proposals, or its MCP propose_term tool). The quote is the first one with the tag unless
- * one is named. Retries with the same tag and scheme (human-work, unless one is named) return the term already
- * proposed.
+ * (POST /api/proposals, or its MCP propose_term tool). The quote is the first one with the tag that the public site
+ * shows, or failing that the first, unless one is named. terminology-mcp shows evidence to its visitors, so a quote
+ * the public site doesn't show is named by its number, without its words. Retries with the same tag and scheme
+ * (human-work, unless one is named) return the term already proposed.
  */
 export function proposal(db: DB, tag: string, o: { quote?: number; scheme?: string; label?: string; broader?: string; note?: string; altLabels?: string[] } = {}): Record<string, unknown> {
-  const quote = db.prepare("SELECT quote_id FROM quote_tags WHERE tag = ? COLLATE NOCASE AND concept_id IS NULL AND (? IS NULL OR quote_id = ?) ORDER BY quote_id LIMIT 1")
-    .pluck().get(tag, o.quote ?? null, o.quote ?? null) as number | undefined;
-  if (quote === undefined) {
+  const found = db.prepare(`SELECT q.id, q.text, (q.kind = 'quote' AND q.status != 'unparsed' AND ${HELD_SQL} IS NULL) AS shown
+    FROM quote_tags t JOIN quotes q ON q.id = t.quote_id WHERE t.tag = ? COLLATE NOCASE AND t.concept_id IS NULL AND (? IS NULL OR q.id = ?) ORDER BY shown DESC, q.id LIMIT 1`)
+    .get(tag, o.quote ?? null, o.quote ?? null) as { id: number; text: string; shown: number } | undefined;
+  if (!found) {
     throw new Error(o.quote === undefined ? `No quote has the tag "${tag}" without a concept; worklist unresolved_tags lists them.`
       : `Quote ${o.quote} doesn't have the tag "${tag}" without a concept.`);
   }
-  const q = db.prepare("SELECT kind, text, comment FROM quotes WHERE id = ?").get(quote) as { kind: string; text: string; comment: string | null } | undefined;
-  if (!q) throw new Error(`No quote ${quote}.`);
-  const words = (q.kind === "note" ? q.comment : q.text) ?? "";
+  const words = found.text;
   const scheme = o.scheme ?? HOME_SCHEME;
   return {
     scheme, label: o.label ?? tag, ...(o.note ? { scopeNote: o.note } : {}), ...(o.altLabels?.length ? { altLabels: o.altLabels } : {}),
     ...(o.broader ? { broader: o.broader } : {}),
-    evidence: { quote, text: words.length > 500 ? `${words.slice(0, 499)}…` : words, tag },
+    evidence: { quote: found.id, ...(found.shown ? { text: words.length > 500 ? `${words.slice(0, 499)}…` : words } : {}), tag },
     proposer: SUBSCRIBER_ID, requestId: scheme === HOME_SCHEME ? `tag:${tag.toLowerCase()}` : `tag:${scheme}:${tag.toLowerCase()}`,
   };
 }

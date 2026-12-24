@@ -752,6 +752,14 @@ export type Queue = (typeof QUEUES)[number];
 /** The worklist of quotes whose first word may point back to words before them (src/selection.ts): the admin's alone. */
 export const REFERS_BACK = "refers_back";
 
+/**
+ * A tag that names no concept and could be one. Not a label, whose prefix isn't a scheme here (project:on-curiosity,
+ * test:standalone-article): that files a quote, and says nothing about its ideas. Nor private, which keeps a record
+ * off the public site (src/selection.ts).
+ */
+const STRAY_TAG_SQL = `concept_id IS NULL AND lower(tag) != 'private' AND NOT (instr(tag, ':') > 1 AND substr(tag, instr(tag, ':') + 1, 1) NOT IN ('', ' ')
+  AND substr(tag, 1, instr(tag, ':') - 1) NOT GLOB '*[^A-Za-z0-9-]*' AND lower(substr(tag, 1, instr(tag, ':') - 1)) NOT IN (SELECT slug FROM schemes))`;
+
 export function worklist(db: DB, queue: Queue, args: { work?: string; limit?: number; offset?: number } = {}) {
   const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
   const offset = Math.max(args.offset ?? 0, 0);
@@ -772,7 +780,7 @@ export function worklist(db: DB, queue: Queue, args: { work?: string; limit?: nu
   }
   if (queue === "proposals") return { queue, ...listProposals(db, { limit, offset }) };
   if (queue === "unresolved_tags") {
-    const tags = db.prepare(`SELECT tag, COUNT(*) AS quotes, group_concat(quote_id) AS quote_ids FROM quote_tags WHERE concept_id IS NULL GROUP BY tag COLLATE NOCASE ORDER BY quotes DESC, tag`).all() as Record<string, unknown>[];
+    const tags = db.prepare(`SELECT tag, COUNT(*) AS quotes, group_concat(quote_id) AS quote_ids FROM quote_tags WHERE ${STRAY_TAG_SQL} GROUP BY tag COLLATE NOCASE ORDER BY quotes DESC, tag`).all() as Record<string, unknown>[];
     return { queue, total: tags.length, offset: 0, limit: tags.length, tags: tags.map((t) => ({ ...t, quote_ids: String(t.quote_ids).split(",").map(Number) })) };
   }
   const status = queue === "unparsed" ? "unparsed" : "any";
@@ -789,7 +797,7 @@ export function overview(db: DB) {
   for (const q of QUEUES) {
     if (q === "unparsed") queues[q] = one("SELECT COUNT(*) FROM quotes WHERE status = 'unparsed'");
     else if (q === "ambiguous_works" || q === "unmatched_works") queues[q] = one(`SELECT COUNT(*) FROM works w WHERE match = '${q === "ambiguous_works" ? "ambiguous" : "unmatched"}' AND EXISTS (SELECT 1 FROM quotes WHERE work_id = w.id)`);
-    else if (q === "unresolved_tags") queues[q] = one("SELECT COUNT(DISTINCT lower(tag)) FROM quote_tags WHERE concept_id IS NULL");
+    else if (q === "unresolved_tags") queues[q] = one(`SELECT COUNT(DISTINCT lower(tag)) FROM quote_tags WHERE ${STRAY_TAG_SQL}`);
     else if (q === "proposals") queues[q] = one("SELECT COUNT(*) FROM proposals WHERE status = 'pending'");
     else if (q === REFERS_BACK) queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE ${REFERS_BACK_SQL}`);
     else queues[q] = one(`SELECT COUNT(*) FROM quotes q WHERE EXISTS (SELECT 1 FROM json_each(q.flags) WHERE value = '${q}')`);
