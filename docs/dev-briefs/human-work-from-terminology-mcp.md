@@ -19,6 +19,8 @@ brief says of `human-work` holds for each: its own cursor
 (`terminology:<scheme>`), alias prefix (`quote-mcp:<scheme>:`), and holds.
 They report as the one subscriber, `quote-mcp`, with every followed scheme in
 `schemes`, `through` the least far of them, and `blocked` the first hold.
+A scheme that has never bootstrapped is left out; while one has to bootstrap
+again, nothing is reported.
 
 ## Decision
 

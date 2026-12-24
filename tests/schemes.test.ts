@@ -13,7 +13,7 @@ import { captureSpaces, listSets, setConcepts, storedSets } from "../src/sets.js
 import { renderSite } from "../src/site.js";
 import { buildSnapshot } from "../src/snapshot.js";
 import {
-  type Change, type Term, type TermScheme, type TermSet, type TerminologyClient, TerminologyError, acceptHeldChange, followedProgress, followedSchemes, proposal, readCursor, runTermSync, startTermSync,
+  type Change, type Term, type TermScheme, type TermSet, type TerminologyClient, TerminologyError, acceptHeldChange, clearCursor, followedProgress, followedSchemes, proposal, readCursor, runTermSync, startTermSync,
 } from "../src/terminology.js";
 import { makeStore } from "./fixture.js";
 
@@ -218,6 +218,25 @@ describe("a hold in one scheme", () => {
   });
 });
 
+describe("the progress reported for both schemes", () => {
+  const both = ["human-work", "peace-studies"];
+
+  it("leaves out a scheme that has never bootstrapped", async () => {
+    await runTermSync({ db, client: server().client, sets: [], scheme: "human-work" });
+    expect(followedProgress(db, both)).toMatchObject({ through: 10, schemes: ["human-work"] });
+  });
+
+  it("waits for a scheme that has to bootstrap again, whichever it is", async () => {
+    const { client } = await followed();
+    for (const scheme of both) {
+      clearCursor(db, scheme);
+      expect(followedProgress(db, both)).toBeNull();
+      await runTermSync({ db, client, sets: [], scheme });
+      expect(followedProgress(db, both)).toMatchObject({ through: 10, schemes: both });
+    }
+  });
+});
+
 describe("a scheme renamed in terminology-mcp", () => {
   it("is renamed here", async () => {
     const { state, client } = await followed();
@@ -308,6 +327,16 @@ describe("the server's loop", () => {
       { tag: "conflict transformation", concept: "peace-studies:conflict-transformation", origin: "person" }, { tag: "peace-studies:conflict", concept: "peace-studies:conflict", origin: "person" },
     ]));
     after.close();
+  });
+
+  it("doesn't report the others as all it follows while one has to bootstrap again", async () => {
+    const s = await followed();
+    clearCursor(db, "peace-studies");
+    s.state.down.add("peace-studies");
+    const status = await start(s);
+    await vi.waitFor(() => expect(status().schemes).toMatchObject({ "human-work": { phase: "ok" }, "peace-studies": { phase: "error" } }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(s.state.reports).toEqual([]);
   });
 
   it("keeps following one scheme when another fails, and says which", async () => {

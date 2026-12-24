@@ -567,14 +567,19 @@ export type Progress = Pick<SyncResult, "log" | "through" | "blocked" | "reset">
 
 /**
  * How far the followed schemes have got, as the one subscriber terminology-mcp knows: through the least far of them,
- * at the first change one is held at, for those that have bootstrapped. Null when none has, or while one still has to
- * bootstrap again on a rebuilt log.
+ * at the first change one is held at. A scheme that has never bootstrapped is left out. Null when none has, or while
+ * one has to bootstrap again (its cursor was cleared, or is on another log): the rest alone would read as all that's
+ * followed, and as further along than the store is.
  */
 export function followedProgress(db: DB, schemes: string[]): Progress | null {
-  const cursors = schemes.flatMap((scheme) => {
+  // A bootstrap gives the scheme's concepts their term ids, and clearing the cursor leaves them.
+  const bootstrapped = db.prepare("SELECT 1 FROM concepts c JOIN schemes s ON s.id = c.scheme_id WHERE s.slug = ? AND c.term_id IS NOT NULL LIMIT 1").pluck();
+  const cursors: (Cursor & { scheme: string })[] = [];
+  for (const scheme of schemes) {
     const cursor = readCursor(db, scheme);
-    return cursor ? [{ scheme, ...cursor }] : [];
-  });
+    if (cursor) cursors.push({ scheme, ...cursor });
+    else if (bootstrapped.get(scheme)) return null;
+  }
   if (!cursors.length || cursors.some((c) => c.log !== cursors[0].log)) return null;
   const held = cursors.flatMap((c) => (c.blocked ? [c.blocked] : [])).sort((a, b) => a.at - b.at);
   return { log: cursors[0].log, through: Math.min(...cursors.map((c) => c.through)), blocked: held[0] ?? null, schemes: cursors.map((c) => c.scheme) };
