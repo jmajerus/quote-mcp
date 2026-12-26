@@ -387,7 +387,8 @@ built; next, the `cited-article` skill switches to them.
   quotes to the same keys as Calibre tags and Concept Clusters
   subcategories (see PLAN.md, *Living taxonomy*).
 - A tag that isn't a concept is proposed to terminology-mcp from the
-  worklist (`quote-mcp propose`), with the quote as evidence.
+  worklist's **Make concepts** button (or `quote-mcp propose`), with the quote
+  as evidence.
 
 ## The concept map
 

@@ -26,7 +26,7 @@ import { MAX_AUDIO, MAX_IMAGE, TranscribeError, captureKind, readCapture, transc
 import { currentWork, waitingForQuotes } from "./holdings-worklist.js";
 import { type RefreshResult, workRefresher } from "./refresh.js";
 import type { Importer } from "./rebuild.js";
-import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, renderSchemes, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReview, saveReadsAlone } from "./web.js";
+import { adminRedirect, privateHome, renderAdmin, renderCaptureIsbn, renderSchemes, saveAcceptedWord, saveAdminEdit, saveCaptureForm, savePromotion, saveReview, saveReadsAlone, saveTagsAsConcepts } from "./web.js";
 
 /**
  * Streamable HTTP at /mcp (stateless: a fresh server per request, JSON responses), the admin pages at
@@ -58,7 +58,7 @@ export interface ServeOptions {
   holdings?: { baseUrl: string };
   /** The subscriber that follows terminology-mcp's schemes (src/terminology.ts), for /health. */
   terms?: () => TermSyncStatus;
-  /** Lists, adds, and drops the schemes it follows, for /admin/schemes; absent while following is off. */
+  /** Lists, adds, and drops the schemes it follows, for /admin/schemes, and makes tags concepts, for their worklist; absent while following is off. */
   schemes?: SchemeFollower;
   /** add_quote's writer and corpus-mcp; without it the MCP server is read-only. */
   capture?: Capture;
@@ -395,6 +395,16 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
           }
           return;
         }
+        if (req.method === "POST" && url.pathname === "/admin/worklists/unresolved_tags") {
+          if (!postedFromHere(req)) {
+            res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("Forms are taken only from this server's own pages.");
+            return;
+          }
+          const body = await readBody(req, 256 * 1024);
+          if (!body) res.writeHead(413, { "content-type": "text/plain; charset=utf-8" }).end("The form is too large.");
+          else sendHtml(res, await saveTagsAsConcepts(db, options.schemes, new URLSearchParams(body.toString("utf8"))));
+          return;
+        }
         if (req.method !== "GET") {
           res.writeHead(405, { allow: "GET" }).end();
           return;
@@ -434,7 +444,7 @@ export function serveHttp(db: DB, options: ServeOptions): Promise<http.Server> {
         const waiting = waits ? await waitingForQuotes(db, options.holdings!.baseUrl) : null;
         let html: string | null;
         try {
-          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting, options.site?.(), options.imports?.status());
+          html = renderAdmin(db, url.pathname, url.searchParams, options.sets, waiting, options.site?.(), options.imports?.status(), options.schemes);
         } catch (error) {
           if (!(error instanceof ToolError)) throw error;
           res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(error.message);

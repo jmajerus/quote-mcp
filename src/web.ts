@@ -456,15 +456,46 @@ ${wordnetRow(c.wordnet, c.synset)}</table></div>
 <h2>Quotes, with narrower concepts</h2>${quotes.quotes.map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("")}${pager(`/admin/concepts/${pathSegment(conceptKey(c))}`, {}, quotes.total, quotes.offset, quotes.limit)}`);
 }
 
-/** A word for a POSIX shell, in single quotes, so a tag copied from the worklist runs nothing. */
-function shellWord(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
+/** What the last press of Make concepts did, for the top of the worklist. */
+interface Made { proposed: number; failed: { tag: string; reason: string }[] }
+
+/** The tags that aren't concepts, with a box for each and one button that makes the checked ones concepts. */
+function tagsForm(tags: { tag: string; quotes: number }[], follower?: SchemeFollower, made?: Made): string {
+  const said = `${made?.proposed ? `<p role="status">${made.proposed} concept${made.proposed === 1 ? "" : "s"} added. If a tag is still listed, its quotes are linked within a minute.</p>` : ""}${
+    made?.failed.length ? `<div role="alert"><p><span class="flag">Not added</span></p><ul>${made.failed.map((f) => `<li>${esc(f.tag)}: ${esc(f.reason)}</li>`).join("")}</ul></div>` : ""}`;
+  if (!tags.length) return `${said}<p class="note">None.</p>`;
+  const table = (box: (tag: string) => string, head: string) => `<div class="scroll"><table><tr>${head}<th>Tag</th><th>Quotes</th></tr>${tags.map((t) => `<tr>${box(t.tag)}<td><a href="/admin/quotes${qs({ tag: t.tag, status: "any" })}">${esc(t.tag)}</a></td><td>${t.quotes}</td></tr>`).join("")}</table></div>`;
+  if (!follower) return `${said}<p>Following terminology-mcp is off on this server (<code>QUOTE_TERMS_SYNC</code>), so tags can't be made concepts here.</p>${table(() => "", "")}`;
+  const schemes = follower.followed();
+  const into = schemes.length === 1 ? `<input type="hidden" name="scheme" value="${esc(schemes[0].id)}">`
+    : `<label>Add to <select name="scheme">${schemes.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("")}</select></label> `;
+  return `${said}<form id="tags" method="post" action="/admin/worklists/unresolved_tags"><p>${into}<button>Make concepts</button></p>
+${table((tag) => `<td><input type="checkbox" name="tag" value="${esc(tag)}" aria-label="${esc(tag)}"></td>`, '<th><input type="checkbox" id="all" aria-label="Every tag"></th>')}</form>
+<script>document.querySelector("#all").addEventListener("change", (e) => { for (const box of document.querySelectorAll('#tags input[name="tag"]')) box.checked = e.target.checked; });
+document.querySelector("#tags").addEventListener("submit", (e) => { e.target.querySelector("button").disabled = true; });</script>`;
+}
+
+/** Makes the checked tags concepts: a redirect back to the worklist, or the worklist saying which weren't added and why. */
+export async function saveTagsAsConcepts(db: DB, follower: SchemeFollower | undefined, form: URLSearchParams): Promise<{ redirect: string } | { status: number; html: string }> {
+  const queue = "unresolved_tags";
+  const show = (status: number, made?: Made) => ({ status, html: worklistPage(db, queue, new URLSearchParams(), undefined, follower, made) });
+  if (!follower) return show(503);
+  const tags = [...new Set(form.getAll("tag"))];
+  if (!tags.length) return { redirect: `/admin/worklists/${queue}` };
+  try {
+    const { proposed, failed } = await follower.propose(tags, form.get("scheme") ?? "");
+    if (failed.length) return show(409, { proposed: proposed.length, failed });
+    return { redirect: `/admin/worklists/${queue}?added=${proposed.length}` };
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    return show(400, { proposed: 0, failed: [{ tag: tags.join(", "), reason: error.message }] });
+  }
 }
 
 /** How many a page of a worklist shows. */
 const WORKLIST_PAGE = 50;
 
-function worklistPage(db: DB, queue: Queue, p: URLSearchParams, site?: SiteView | null): string {
+function worklistPage(db: DB, queue: Queue, p: URLSearchParams, site?: SiteView | null, follower?: SchemeFollower, made?: Made): string {
   const offset = Number(p.get("offset") ?? 0);
   const r = worklist(db, queue, { offset, limit: WORKLIST_PAGE }) as Record<string, unknown> & { total: number; offset: number; limit: number };
   let body = "";
@@ -477,9 +508,7 @@ ${works.map((w) => `<tr><td><a href="/admin/quotes${qs({ work: w.title })}"><cit
     body = `<p>An agent proposed each of these. Accepting one makes it your edit; rejecting it leaves the quote as it is.</p>
 ${(r.proposals as (Proposal & { quote: { id: number; text: string; work: string | null } })[]).map((x) => `<div class="result"><p class="text"><a href="/admin/quotes/${x.quote.id}">#${x.quote.id}</a> ${x.quote.work ? `<cite>${esc(x.quote.work)}</cite>` : ""}</p>${proposalBlock(x, r.offset)}</div>`).join("")}`;
   } else if ("tags" in r) {
-    const tags = r.tags as { tag: string; quotes: number }[];
-    body = `<p>terminology-mcp holds the concepts. To make a tag one, propose it there with a quote as evidence; the quote's tag stays as it is, and resolves once the concept arrives. It's proposed to <code>human-work</code> unless you add <code>--scheme &lt;slug&gt;</code>.</p>
-<div class="scroll"><table><tr><th>Tag</th><th>Quotes</th><th>Propose</th></tr>${tags.map((t) => `<tr><td><a href="/admin/quotes${qs({ tag: t.tag, status: "any" })}">${esc(t.tag)}</a></td><td>${t.quotes}</td><td><code>quote-mcp propose ${esc(shellWord(t.tag))}</code></td></tr>`).join("")}</table></div>`;
+    body = tagsForm(r.tags as { tag: string; quotes: number }[], follower, made ?? { proposed: Number(p.get("added")) || 0, failed: [] });
   } else {
     body = (r.quotes as Listed[]).map((q) => quoteCard(q, publicChoice(db, q.id), site)).join("");
   }
@@ -1050,7 +1079,7 @@ export async function saveCaptureForm(writer: DB, form: URLSearchParams, editor:
 
 /** The HTML for an /admin path, or null when there is no such page. */
 /** `site` is what the public snapshot shows (src/published-sqlite.ts snapshotSite), for each quote's public label; without it there's no public site. */
-export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null, site?: SiteView | null, imports?: ReturnType<Importer["status"]>): string | null {
+export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets: ConceptSet[] = [], waiting?: Waiting | null, site?: SiteView | null, imports?: ReturnType<Importer["status"]>, follower?: SchemeFollower): string | null {
   if (path === "/admin" || path === "/admin/") return overviewPage(db, waiting, imports);
   if (path === "/admin/quotes") return quotesPage(db, params, waiting, site);
   if (path === "/admin/capture") return capturePage(db, params, undefined, undefined, sets);
@@ -1063,7 +1092,7 @@ export function renderAdmin(db: DB, path: string, params: URLSearchParams, sets:
   if (m) return conceptPage(db, decodeURIComponent(m[1]), params, site);
   if (path === "/admin/worklists") return page("Worklists", "worklists", `<h1>Worklists</h1>${worklistTable(overview(db).queues)}`);
   m = /^\/admin\/worklists\/([a-z_]+)$/.exec(path);
-  if (m && (QUEUES as readonly string[]).includes(m[1])) return worklistPage(db, m[1] as Queue, params, site);
+  if (m && (QUEUES as readonly string[]).includes(m[1])) return worklistPage(db, m[1] as Queue, params, site, follower);
   return null;
 }
 

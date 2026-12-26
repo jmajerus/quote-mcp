@@ -158,6 +158,6 @@ following the others (see [Following another scheme](concepts.md#following-anoth
 | Unparsed quotes to split | Notes the import couldn't split into quotes with confidence (grade C) |
 | Works with several Zotero editions | Works whose edition has to be picked by hand |
 | Works not in Zotero yet | Works to file in Zotero |
-| Tags that aren't concepts | Tags no concept matches, as candidate concepts |
+| Tags that aren't concepts | Tags no concept matches. Check the ones that should be concepts, choose a scheme if more than one is followed, and press **Make concepts**: terminology-mcp adds each as provisional, and its quotes are linked to it. Labels such as `project:on-curiosity`, whose prefix isn't a scheme, aren't listed, nor is `private` |
 | No page or location, possible OCR errors, unbalanced quotation marks, commentary mixed in, chapter authors to check, Kindle locations, concepts only in the title attribute, compound tags | Quotes by flag (see [Importing](importing.md#flags)) |
 | Quotes opening with a word that points back | Quotes whose first word may need the sentence before it, until a person marks one **Reads on its own** or adds a bracketed clarification. A word list's guess, for quotes already in the store; agents don't see it |

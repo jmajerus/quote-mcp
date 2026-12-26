@@ -12,7 +12,7 @@ terminology-mcp holds the scheme: it's where concepts are added, renamed, merged
 follows its changelog ([dev-brief](dev-briefs/human-work-from-terminology-mcp.md)). A quote's tags never change;
 a merged concept's tags are re-pointed to the concept that replaced it, with history. A concept retired later
 drops out of search, the maps, and the public site, and an old slug keeps resolving after a slug change. A tag
-that isn't a concept is proposed to terminology-mcp from the worklist, with the quote as evidence.
+that isn't a concept is made one from its [worklist](admin-ui.md#worklists), which proposes it to terminology-mcp with the quote as evidence.
 
 ### Following another scheme
 
