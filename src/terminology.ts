@@ -863,8 +863,8 @@ export function startTermSync({ file, sets, env = process.env, onApplied, client
  * A proposal to terminology-mcp for a tag that isn't a concept, with a quote that uses it as evidence
  * (POST /api/proposals, or its MCP propose_term tool). The quote is the first one with the tag that the public site
  * shows, or failing that the first, unless one is named. terminology-mcp shows evidence to its visitors, so a quote
- * the public site doesn't show is named by its number, without its words. Retries with the same tag and scheme
- * (human-work, unless one is named) return the term already proposed.
+ * the public site doesn't show is named by its number, without its words. So is a note, always: its words are the
+ * owner's own. Retries with the same tag and scheme (human-work, unless one is named) return the term already proposed.
  */
 export function proposal(db: DB, tag: string, o: { quote?: number; scheme?: string; label?: string; broader?: string; note?: string; altLabels?: string[] } = {}): Record<string, unknown> {
   const found = db.prepare(`SELECT q.id, q.text, (q.kind = 'quote' AND q.status != 'unparsed' AND ${HELD_SQL} IS NULL) AS shown

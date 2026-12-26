@@ -235,6 +235,14 @@ describe("proposals", () => {
     add.run(mine, "private");
     expect(proposal(db, "silence", { quote: mine }).evidence).toEqual({ quote: mine, tag: "silence" });
   });
+
+  it("names a note without its words, which are the owner's own", () => {
+    const note = Number(db.prepare(`INSERT INTO quotes (kind, text, text_key, comment, status, provenance, created_at, updated_at)
+      VALUES ('note', '', '', 'My own words.', 'transcribed', ?, '2026', '2026')`).run(JSON.stringify({ v: 1, generative: false })).lastInsertRowid);
+    db.prepare("INSERT INTO quote_tags (quote_id, tag, concept_id, origin) VALUES (?, 'silence', NULL, 'person')").run(note);
+    expect(proposal(db, "silence").evidence).toStrictEqual({ quote: note, tag: "silence" });
+    expect(proposal(db, "silence", { quote: note }).evidence).toStrictEqual({ quote: note, tag: "silence" });
+  });
 });
 
 describe("concept sets from terminology-mcp", () => {
